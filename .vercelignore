@@ -1,0 +1,15 @@
+# O que vai para a Vercel quando se publica pelo terminal (vercel deploy).
+# Lista do que entra, para nunca mandar .env, fotos locais ou pastas de ferramentas.
+/*
+!/api
+!/apps
+!/package.json
+!/package-lock.json
+!/vercel.json
+
+/apps/*/node_modules
+/apps/*/dist
+/apps/api/.env
+/apps/api/uploads
+/apps/api/test
+/apps/web/.impeccable

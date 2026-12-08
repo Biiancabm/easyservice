@@ -8,9 +8,9 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { randomUUID } from 'crypto';
-import { diskStorage } from 'multer';
+import { memoryStorage } from 'multer';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
-import { PASTA_UPLOADS } from './uploads.config';
+import { guardarFoto } from './uploads.storage';
 
 const EXTENSOES: Record<string, string> = {
   'image/jpeg': '.jpg',
@@ -26,10 +26,8 @@ export class UploadsController {
   @Post()
   @UseInterceptors(
     FileInterceptor('arquivo', {
-      storage: diskStorage({
-        destination: PASTA_UPLOADS,
-        filename: (_req, arquivo, cb) => cb(null, `${randomUUID()}${EXTENSOES[arquivo.mimetype]}`),
-      }),
+      // Fica na memória até ser guardada (o disco da Vercel não guarda arquivos)
+      storage: memoryStorage(),
       limits: { fileSize: 5 * 1024 * 1024, files: 1 },
       fileFilter: (_req, arquivo, cb) => {
         if (EXTENSOES[arquivo.mimetype]) return cb(null, true);
@@ -37,10 +35,12 @@ export class UploadsController {
       },
     }),
   )
-  enviar(@UploadedFile() arquivo?: Express.Multer.File) {
+  async enviar(@UploadedFile() arquivo?: Express.Multer.File) {
     if (!arquivo) {
       throw new BadRequestException('Nenhuma imagem enviada');
     }
-    return { url: `/uploads/${arquivo.filename}` };
+    const nome = `${randomUUID()}${EXTENSOES[arquivo.mimetype]}`;
+    await guardarFoto(nome, arquivo.buffer, arquivo.mimetype);
+    return { url: `/uploads/${nome}` };
   }
 }

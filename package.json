@@ -4,9 +4,14 @@
   "workspaces": [
     "apps/*"
   ],
+  "engines": {
+    "node": "22.x"
+  },
   "scripts": {
     "dev:api": "npm run start:dev --workspace=api",
-    "dev:web": "npm run dev --workspace=web"
+    "dev:web": "npm run dev --workspace=web",
+    "vercel-build": "npm run prisma:generate --workspace=api && npm run vercel-migrate && npm run build --workspace=api && npm run build --workspace=web",
+    "vercel-migrate": "[ \"$VERCEL_ENV\" != production ] || DATABASE_URL=${DATABASE_URL_UNPOOLED:-$DATABASE_URL} npm run prisma:deploy --workspace=api"
   },
   "dependencies": {
     "motion": "^14.13.0"

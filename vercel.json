@@ -1,0 +1,19 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "npm ci",
+  "buildCommand": "npm run vercel-build",
+  "outputDirectory": "apps/web/dist",
+  "regions": ["gru1"],
+  "functions": {
+    "api/index.js": { "maxDuration": 30 }
+  },
+  "rewrites": [
+    { "source": "/api/:caminho*", "destination": "/api/index" },
+    {
+      "source": "/uploads/:arquivo",
+      "destination": "https://ggj9hwyoaht5zeth.public.blob.vercel-storage.com/uploads/:arquivo"
+    },
+    { "source": "/(.*)", "destination": "/index.html" }
+  ]
+}
