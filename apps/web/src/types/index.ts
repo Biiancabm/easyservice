@@ -82,6 +82,7 @@ export interface Servico {
   nome: string;
   descricao: string | null;
   valor: string;
+  duracaoMinutos: number;
   fotos: string[];
   ativo: boolean;
   aprovado: boolean; // serviço criado por um passeador fica false até o admin aprovar
@@ -112,6 +113,13 @@ export interface Membro {
   comissaoPercentual: string | null;
   salarioMensal: string | null;
   responsavel: (Vinculo & { user: Usuario }) | null;
+  _count: { precosComoCliente: number }; // cliente: serviços com preço combinado
+}
+
+// Preço combinado com um cliente em um serviço
+export interface PrecoCliente {
+  servicoId: string;
+  valor: string;
 }
 
 export interface RelatorioValor {
@@ -137,6 +145,8 @@ export interface OrdemServicoItem {
   servicoId: string;
   vinculoExecutorId: string;
   valor: string;
+  // Gravada quando o passeio é concluído. Só o admin e o próprio passeador recebem
+  comissaoPercentual?: string | null;
   servico: Servico;
   vinculoExecutor: Vinculo & { user: Usuario };
   relatorio: Relatorio | null;

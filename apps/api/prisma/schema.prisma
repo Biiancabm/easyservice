@@ -87,16 +87,16 @@ model RedefinicaoSenha {
 }
 
 model Empresa {
-  id          String   @id @default(uuid())
-  nome        String
-  documento   String?
-  telefone    String?
-  segmento    Segmento @default(PET)
+  id                String            @id @default(uuid())
+  nome              String
+  documento         String?
+  telefone          String?
+  segmento          Segmento          @default(PET)
   modeloRemuneracao ModeloRemuneracao @default(COMISSAO)
   // Logo enviada pelo admin: imagem pequena (até 256px) guardada como data URL
-  logoUrl     String?
-  criadoPorId String
-  criadoEm    DateTime @default(now())
+  logoUrl           String?
+  criadoPorId       String
+  criadoEm          DateTime          @default(now())
 
   criadoPor     User           @relation("EmpresaCriador", fields: [criadoPorId], references: [id])
   vinculos      Vinculo[]
@@ -121,7 +121,7 @@ model Vinculo {
   comissaoPercentual Decimal? @db.Decimal(5, 2)
   salarioMensal      Decimal? @db.Decimal(10, 2)
 
-  user                    User       @relation(fields: [userId], references: [id])
+  user                    User        @relation(fields: [userId], references: [id])
   empresa                 Empresa     @relation(fields: [empresaId], references: [id])
   responsavel             Vinculo?    @relation("ClienteResponsavel", fields: [vinculoResponsavelId], references: [id])
   clientes                Vinculo[]   @relation("ClienteResponsavel")
@@ -129,6 +129,7 @@ model Vinculo {
   assistidos              Assistido[] @relation("AssistidoCliente")
 
   servicosQueExecuta ExecutorServico[]
+  precosComoCliente  PrecoCliente[]
   servicosCriados    Servico[]          @relation("ServicoCriadoPor")
   ordensComoCliente  OrdemServico[]     @relation("OrdemServicoCliente")
   itensComoExecutor  OrdemServicoItem[] @relation("OrdemServicoItemExecutor")
@@ -157,21 +158,24 @@ model Convite {
 }
 
 model Servico {
-  id        String   @id @default(uuid())
-  empresaId String
-  nome      String
-  descricao String?
-  valor     Decimal  @db.Decimal(10, 2)
-  fotos     String[]
-  ativo     Boolean  @default(true)
+  id                 String   @id @default(uuid())
+  empresaId          String
+  nome               String
+  descricao          String?
+  valor              Decimal  @db.Decimal(10, 2)
+  // Quanto tempo ocupa a agenda do passeador (para avisar de dois passeios no mesmo horário)
+  duracaoMinutos     Int      @default(60)
+  fotos              String[]
+  ativo              Boolean  @default(true)
   // Serviço criado por um passeador só vale depois que o administrador aprova
   aprovado           Boolean  @default(true)
   criadoPorVinculoId String?
-  criadoEm  DateTime @default(now())
+  criadoEm           DateTime @default(now())
 
   empresa           Empresa            @relation(fields: [empresaId], references: [id])
   criadoPorVinculo  Vinculo?           @relation("ServicoCriadoPor", fields: [criadoPorVinculoId], references: [id])
   executores        ExecutorServico[]
+  precosPorCliente  PrecoCliente[]
   itensOrdemServico OrdemServicoItem[]
   camposRelatorio   CampoRelatorio[]
 }
@@ -190,7 +194,7 @@ model CampoRelatorio {
 }
 
 model ExecutorServico {
-  id                String @id @default(uuid())
+  id                String    @id @default(uuid())
   vinculoExecutorId String
   servicoId         String
   // Preço próprio do passeador nesse serviço (vazio = preço do catálogo)
@@ -205,21 +209,37 @@ model ExecutorServico {
   @@unique([vinculoExecutorId, servicoId])
 }
 
-model OrdemServico {
+// Preço combinado com um cliente em um serviço (ex.: mais baixo por ele ter vários pets).
+// Vale no lugar do preço do passeador e do preço do catálogo
+model PrecoCliente {
   id               String   @id @default(uuid())
+  vinculoClienteId String
+  servicoId        String
+  valor            Decimal  @db.Decimal(10, 2)
+  criadoEm         DateTime @default(now())
+  atualizadoEm     DateTime @updatedAt
+
+  vinculoCliente Vinculo @relation(fields: [vinculoClienteId], references: [id])
+  servico        Servico @relation(fields: [servicoId], references: [id])
+
+  @@unique([vinculoClienteId, servicoId])
+}
+
+model OrdemServico {
+  id               String          @id @default(uuid())
   empresaId        String
   vinculoClienteId String
   assistidoId      String?
-  status           StatusOS @default(AGENDADO)
+  status           StatusOS        @default(AGENDADO)
   dataAgendada     DateTime
   observacoes      String?
-  valorTotal       Decimal  @default(0) @db.Decimal(10, 2)
+  valorTotal       Decimal         @default(0) @db.Decimal(10, 2)
   // Financeiro: quando o valor entrou e como foi pago (vazio = ainda não recebido)
   pagoEm           DateTime?
   formaPagamento   FormaPagamento?
   criadoPorId      String
-  criadoEm         DateTime @default(now())
-  atualizadoEm     DateTime @updatedAt
+  criadoEm         DateTime        @default(now())
+  atualizadoEm     DateTime        @updatedAt
 
   empresa        Empresa    @relation(fields: [empresaId], references: [id])
   vinculoCliente Vinculo    @relation("OrdemServicoCliente", fields: [vinculoClienteId], references: [id])
@@ -230,12 +250,15 @@ model OrdemServico {
 }
 
 model OrdemServicoItem {
-  id                String   @id @default(uuid())
-  ordemServicoId    String
-  servicoId         String
-  vinculoExecutorId String
-  valor             Decimal  @db.Decimal(10, 2)
-  criadoEm          DateTime @default(now())
+  id                 String   @id @default(uuid())
+  ordemServicoId     String
+  servicoId          String
+  vinculoExecutorId  String
+  valor              Decimal  @db.Decimal(10, 2)
+  // Comissão (%) do passeador gravada quando o passeio é concluído: mudar a comissão
+  // dele depois não altera o que já foi feito. Vazio = ainda não concluído ou sem comissão definida
+  comissaoPercentual Decimal? @db.Decimal(5, 2)
+  criadoEm           DateTime @default(now())
 
   ordemServico    OrdemServico @relation(fields: [ordemServicoId], references: [id])
   servico         Servico      @relation(fields: [servicoId], references: [id])

@@ -2,8 +2,8 @@ import { Type } from 'class-transformer';
 import {
   ArrayMinSize,
   IsArray,
+  IsBoolean,
   IsDateString,
-  IsNotEmpty,
   IsOptional,
   IsString,
   ValidateNested,
@@ -32,4 +32,9 @@ export class CreateOrdemServicoDto {
   @ValidateNested({ each: true })
   @Type(() => ItemOrdemServicoDto)
   itens: ItemOrdemServicoDto[];
+
+  // Admin e passeador: confirma mesmo com outro passeio no mesmo horário (ex.: passeio em grupo)
+  @IsOptional()
+  @IsBoolean()
+  permitirConflito?: boolean;
 }

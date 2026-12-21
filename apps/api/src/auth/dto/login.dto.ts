@@ -1,7 +1,8 @@
-import { IsEmail, IsNotEmpty } from 'class-validator';
+import { IsNotEmpty } from 'class-validator';
+import { EmailNormalizado } from '../../common/decorators/email-normalizado.decorator';
 
 export class LoginDto {
-  @IsEmail()
+  @EmailNormalizado()
   email: string;
 
   @IsNotEmpty()

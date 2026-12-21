@@ -16,6 +16,8 @@ import { UpdateServicoDto } from './dto/update-servico.dto';
 
 const INCLUDE_EXECUTORES = {
   executores: {
+    // Quem foi removido da equipe não aparece nem pode ser escolhido
+    where: { vinculoExecutor: { status: StatusVinculo.ATIVO } },
     include: {
       vinculoExecutor: {
         include: { user: { select: { id: true, nome: true, email: true } } },
@@ -59,6 +61,7 @@ export class ServicosService {
         nome: dto.nome,
         descricao: dto.descricao,
         valor: dto.valor,
+        duracaoMinutos: dto.duracaoMinutos,
         fotos: dto.fotos ?? [],
         aprovado: !doPasseador,
         criadoPorVinculoId: doPasseador ? vinculo.id : null,

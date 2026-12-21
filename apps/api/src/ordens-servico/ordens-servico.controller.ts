@@ -8,6 +8,7 @@ import { EmpresaRoleGuard } from '../common/guards/empresa-role.guard';
 import { CreateOrdemServicoDto } from './dto/create-ordem-servico.dto';
 import { CreateRelatorioDto } from './dto/create-relatorio.dto';
 import { RegistrarPagamentoDto } from './dto/registrar-pagamento.dto';
+import { TrocarExecutorDto } from './dto/trocar-executor.dto';
 import { UpdateStatusOrdemServicoDto } from './dto/update-status-ordem-servico.dto';
 import { OrdensServicoService } from './ordens-servico.service';
 
@@ -68,6 +69,24 @@ export class OrdensServicoController {
     @Body() dto: RegistrarPagamentoDto,
   ) {
     return this.ordensServicoService.registrarPagamento(empresaId, ordemServicoId, dto);
+  }
+
+  @Patch(':ordemServicoId/itens/:itemId/executor')
+  @Roles(PapelVinculo.ADMIN)
+  trocarExecutor(
+    @Param('empresaId') empresaId: string,
+    @Param('ordemServicoId') ordemServicoId: string,
+    @Param('itemId') itemId: string,
+    @CurrentVinculo() vinculo: Vinculo,
+    @Body() dto: TrocarExecutorDto,
+  ) {
+    return this.ordensServicoService.trocarExecutor(
+      empresaId,
+      ordemServicoId,
+      itemId,
+      vinculo,
+      dto,
+    );
   }
 
   @Post(':ordemServicoId/itens/:itemId/relatorio')

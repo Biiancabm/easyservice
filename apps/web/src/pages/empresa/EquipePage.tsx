@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Copy, Link2, Plus, X } from 'lucide-react';
+import { Check, Copy, Link2, Plus, Tag, X } from 'lucide-react';
 import { useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
+import { PrecosClienteModal } from '../../components/PrecosClienteModal';
 import { Avatar } from '../../components/ui/Avatar';
 import { Button, IconButton } from '../../components/ui/Button';
 import { PageHeader, SectionTitle, Skeleton } from '../../components/ui/Card';
@@ -10,6 +11,7 @@ import { Input } from '../../components/ui/Input';
 import { Modal } from '../../components/ui/Modal';
 import { api } from '../../lib/api';
 import { copiarTexto } from '../../lib/clipboard';
+import { mensagemDaApi } from '../../lib/erros';
 import { formatarData, formatarMoeda } from '../../lib/format';
 import { texto } from '../../lib/segmentos';
 import type { Convite, Membro, ModeloRemuneracao, PapelVinculo, Servico } from '../../types';
@@ -33,6 +35,7 @@ export function EquipePage() {
   ];
   const queryClient = useQueryClient();
   const [conviteModalAberto, setConviteModalAberto] = useState(false);
+  const [precosDe, setPrecosDe] = useState<Membro | null>(null);
   const [removendoId, setRemovendoId] = useState<string | null>(null);
 
   const { data: membros, isLoading: carregandoMembros } = useQuery({
@@ -118,7 +121,25 @@ export function EquipePage() {
                       )}
 
                       {membro.papel === 'CLIENTE' && (
-                        <label className="flex items-center gap-2 text-[13px] text-text-muted">
+                        <Button
+                          tamanho="sm"
+                          variant="ghost"
+                          className="-ml-2.5 sm:ml-0"
+                          aria-label={`Preços de ${membro.user.nome}`}
+                          onClick={() => setPrecosDe(membro)}
+                        >
+                          <Tag size={14} />
+                          Preços
+                          {membro._count.precosComoCliente > 0 && (
+                            <span className="num rounded-md bg-primary-soft px-1.5 text-xs text-primary-text">
+                              {membro._count.precosComoCliente}
+                            </span>
+                          )}
+                        </Button>
+                      )}
+
+                      {membro.papel === 'CLIENTE' && (
+                        <label className="flex min-w-0 flex-1 basis-28 items-center gap-2 text-[13px] text-text-muted sm:flex-none sm:basis-auto">
                           <span className="hidden sm:inline">Atendido por</span>
                           <select
                             value={membro.vinculoResponsavelId ?? ''}
@@ -126,7 +147,7 @@ export function EquipePage() {
                             onChange={(e) =>
                               definirResponsavel.mutate({ clienteId: membro.id, responsavelId: e.target.value || null })
                             }
-                            className={`campo h-8! w-44! py-0! text-[13px]! ${
+                            className={`campo h-8! w-full! py-0! sm:w-44! text-[13px]! ${
                               membro.vinculoResponsavelId ? '' : 'border-danger/50! text-danger!'
                             }`}
                           >
@@ -143,7 +164,7 @@ export function EquipePage() {
                       <div className="ml-auto flex items-center gap-1">
                         {removendoId === membro.id ? (
                           <>
-                            <Button tamanho="sm" variant="ghost" onClick={() => setRemovendoId(null)}>
+                            <Button tamanho="sm" variant="ghost" onClick={() => { setRemovendoId(null); removerMembro.reset(); }}>
                               Não
                             </Button>
                             <Button
@@ -156,11 +177,16 @@ export function EquipePage() {
                             </Button>
                           </>
                         ) : (
-                          <IconButton label={`Remover ${membro.user.nome}`} perigo onClick={() => setRemovendoId(membro.id)}>
+                          <IconButton label={`Remover ${membro.user.nome}`} perigo onClick={() => { removerMembro.reset(); setRemovendoId(membro.id); }}>
                             <X size={15} />
                           </IconButton>
                         )}
                       </div>
+                      {removerMembro.isError && removerMembro.variables === membro.id && (
+                        <p role="alert" className="basis-full text-[13px] text-danger">
+                          {mensagemDaApi(removerMembro.error, 'Não foi possível remover. Tente de novo.')}
+                        </p>
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -176,7 +202,7 @@ export function EquipePage() {
           <EmptyState
             icon={Link2}
             title="Nenhum convite ativo"
-            description={`Gere um link para ${texto.um(termos.executor)} ou ${texto.um(termos.cliente)} entrar na empresa. Vale por 72 horas.`}
+            description={`Gere um link para ${texto.um(termos.executor)} ou ${texto.um(termos.cliente)} entrar na empresa. Vale por 72 horas e para uma pessoa.`}
             action={
               <Button variant="secondary" onClick={() => setConviteModalAberto(true)}>
                 <Plus size={15} />
@@ -199,6 +225,8 @@ export function EquipePage() {
           </ul>
         )}
       </section>
+
+      {precosDe && <PrecosClienteModal cliente={precosDe} empresaId={empresaId} onClose={() => setPrecosDe(null)} />}
 
       <ConviteModal
         open={conviteModalAberto}
@@ -411,7 +439,7 @@ function ConviteModal({
                 também pode mandar o link direto:
               </>
             ) : (
-              'Envie este link para a pessoa (WhatsApp, email…). Ele vale por 72 horas.'
+              'Envie este link para a pessoa (WhatsApp, email…). Ele vale por 72 horas e para uma pessoa só.'
             )}
           </p>
           <div className="flex items-center gap-2 rounded-lg border border-border bg-surface py-1 pl-1 pr-1">

@@ -23,6 +23,7 @@ import { Input } from '../../components/ui/Input';
 import { Modal } from '../../components/ui/Modal';
 import { api } from '../../lib/api';
 import { formatarMoeda } from '../../lib/format';
+import { precoCombinado, usePrecosCliente } from '../../lib/precos';
 import { texto } from '../../lib/segmentos';
 import type { Membro, Servico, TipoCampoRelatorio } from '../../types';
 import type { EmpresaOutletContext } from './EmpresaLayout';
@@ -52,6 +53,10 @@ export function ServicosPage() {
         })
       ).data,
   });
+
+  // O cliente vê o preço combinado com ele no lugar do preço da empresa
+  const { data: meusPrecos } = usePrecosCliente(empresaId, vinculoId, papel === 'CLIENTE');
+  const precoVisivel = (servico: Servico) => precoCombinado(servico.id, meusPrecos) ?? servico.valor;
 
   const toggleAtivo = useMutation({
     mutationFn: async (servico: Servico) =>
@@ -127,15 +132,16 @@ export function ServicosPage() {
                     {!servico.ativo && <Tag>Inativo</Tag>}
                     {!servico.aprovado && <Tag tom="acento">Aguardando aprovação</Tag>}
                   </div>
-                  {servico.descricao && (
-                    <p className="mt-0.5 truncate text-[13px] text-text-muted">{servico.descricao}</p>
-                  )}
+                  <p className="mt-0.5 truncate text-[13px] text-text-muted">
+                    {servico.duracaoMinutos} min
+                    {servico.descricao && ` · ${servico.descricao}`}
+                  </p>
                   {!servico.aprovado && servico.criadoPor?.vinculoId === vinculoId && (
                     <DesistirDoServico servico={servico} empresaId={empresaId} />
                   )}
                 </div>
 
-                <p className="num text-right text-sm font-semibold text-text md:hidden">{formatarMoeda(servico.valor)}</p>
+                <p className="num text-right text-sm font-semibold text-text md:hidden">{formatarMoeda(precoVisivel(servico))}</p>
 
                 <button
                   type="button"
@@ -177,7 +183,7 @@ export function ServicosPage() {
                 </button>
 
                 <p className="num hidden text-right text-sm font-semibold text-text md:block">
-                  {formatarMoeda(servico.valor)}
+                  {formatarMoeda(precoVisivel(servico))}
                 </p>
 
                 <div className="hidden justify-end md:flex">
@@ -306,10 +312,11 @@ function ServicoFormModal({
   const [nome, setNome] = useState(servico?.nome ?? '');
   const [descricao, setDescricao] = useState(servico?.descricao ?? '');
   const [valor, setValor] = useState(servico?.valor ?? '');
+  const [duracao, setDuracao] = useState(String(servico?.duracaoMinutos ?? 60));
 
   const mutation = useMutation({
     mutationFn: async () => {
-      const payload = { nome, descricao: descricao || undefined, valor: Number(valor) };
+      const payload = { nome, descricao: descricao || undefined, valor: Number(valor), duracaoMinutos: Number(duracao) };
       if (servico) return api.patch(`/empresas/${empresaId}/servicos/${servico.id}`, payload);
       return api.post(`/empresas/${empresaId}/servicos`, payload);
     },
@@ -319,6 +326,7 @@ function ServicoFormModal({
       setNome('');
       setDescricao('');
       setValor('');
+      setDuracao('60');
     },
   });
 
@@ -358,6 +366,20 @@ function ServicoFormModal({
           required
           value={valor}
           onChange={(e) => setValor(e.target.value)}
+        />
+        <Input
+          label="Duração (minutos)"
+          name="duracao"
+          type="number"
+          min="5"
+          max="1440"
+          step="1"
+          inputMode="numeric"
+          className="num"
+          dica="Usada para avisar quando dois passeios caem no mesmo horário"
+          required
+          value={duracao}
+          onChange={(e) => setDuracao(e.target.value)}
         />
         {mutation.isError && (
           <p role="alert" className="text-sm text-danger">

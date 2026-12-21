@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -8,22 +9,23 @@ import {
   PapelVinculo,
   Prisma,
   Segmento,
+  StatusOS,
   StatusVinculo,
   Vinculo,
 } from '@prisma/client';
+import { USER_SEGURO, VINCULO_SEGURO } from '../common/selects';
+import { gravarComissao, ITEM_CONCLUIDO } from '../ordens-servico/comissao';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateEmpresaDto } from './dto/create-empresa.dto';
 import { DefinirRemuneracaoDto } from './dto/definir-remuneracao.dto';
 import { UpdateEmpresaDto } from './dto/update-empresa.dto';
 import { SERVICOS_SUGERIDOS } from './servicos-sugeridos';
 
-const USER_SEGURO = {
-  select: { id: true, nome: true, email: true, telefone: true },
-};
-
 const INCLUDE_MEMBRO = {
   user: USER_SEGURO,
-  responsavel: { include: { user: USER_SEGURO } },
+  responsavel: VINCULO_SEGURO,
+  // Cliente: em quantos serviços ativos ele tem um preço combinado
+  _count: { select: { precosComoCliente: { where: { servico: { ativo: true } } } } },
 };
 
 @Injectable()
@@ -114,6 +116,7 @@ export class EmpresasService {
           nome: sugerido.nome,
           descricao: sugerido.descricao,
           valor: sugerido.valor,
+          duracaoMinutos: sugerido.duracaoMinutos,
           camposRelatorio: {
             create: sugerido.campos.map((campo, ordem) => ({
               rotulo: campo.rotulo,
@@ -162,11 +165,17 @@ export class EmpresasService {
     });
   }
 
-  async listarMembros(empresaId: string) {
+  // O financeiro pede também os removidos: eles podem ter comissão de passeios já feitos
+  async listarMembros(empresaId: string, incluirInativos = false) {
     return this.prisma.vinculo.findMany({
-      where: { empresaId, status: StatusVinculo.ATIVO },
+      where: {
+        empresaId,
+        status: incluirInativos
+          ? { in: [StatusVinculo.ATIVO, StatusVinculo.INATIVO] }
+          : StatusVinculo.ATIVO,
+      },
       include: INCLUDE_MEMBRO,
-      orderBy: { criadoEm: 'asc' },
+      orderBy: [{ criadoEm: 'asc' }, { id: 'asc' }],
     });
   }
 
@@ -240,13 +249,19 @@ export class EmpresasService {
       throw new NotFoundException('Funcionário não encontrado');
     }
 
-    return this.prisma.vinculo.update({
-      where: { id: vinculoId },
-      data: {
-        comissaoPercentual: dto.comissaoPercentual,
-        salarioMensal: dto.salarioMensal,
-      },
-      include: INCLUDE_MEMBRO,
+    return this.prisma.$transaction(async (tx) => {
+      const atualizado = await tx.vinculo.update({
+        where: { id: vinculoId },
+        data: {
+          comissaoPercentual: dto.comissaoPercentual,
+          salarioMensal: dto.salarioMensal,
+        },
+        include: INCLUDE_MEMBRO,
+      });
+      // Passeios feitos antes de haver uma comissão ficam com a primeira definida.
+      // Os que já têm comissão gravada não mudam.
+      await gravarComissao(tx, { vinculoExecutorId: vinculoId, ...ITEM_CONCLUIDO });
+      return atualizado;
     });
   }
 
@@ -265,6 +280,31 @@ export class EmpresasService {
 
     // Funcionário removido: os clientes dele ficam sem responsável até o admin escolher outro
     return this.prisma.$transaction(async (tx) => {
+      // Ninguém sai deixando passeio marcado sem dono
+      const abertos = await tx.ordemServico.count({
+        where: {
+          status: {
+            in: [
+              StatusOS.PENDENTE_CLIENTE,
+              StatusOS.PENDENTE_EXECUTOR,
+              StatusOS.AGENDADO,
+              StatusOS.EXECUTANDO,
+            ],
+          },
+          ...(vinculo.papel === PapelVinculo.CLIENTE
+            ? { vinculoClienteId: vinculoId }
+            : { itens: { some: { vinculoExecutorId: vinculoId, relatorio: null } } }),
+        },
+      });
+      if (abertos > 0) {
+        const quantos = abertos === 1 ? '1 passeio aberto' : `${abertos} passeios abertos`;
+        throw new ConflictException(
+          vinculo.papel === PapelVinculo.CLIENTE
+            ? `Esse cliente tem ${quantos}. Conclua ou cancele antes de remover.`
+            : `Esse passeador tem ${quantos}. Passe para outro passeador, conclua ou cancele antes de remover.`,
+        );
+      }
+
       if (vinculo.papel === PapelVinculo.EXECUTOR) {
         await tx.vinculo.updateMany({
           where: { vinculoResponsavelId: vinculoId },

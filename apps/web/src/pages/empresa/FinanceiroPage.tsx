@@ -16,6 +16,7 @@ import { Button, IconButton } from '../../components/ui/Button';
 import { PageHeader, SectionTitle, Skeleton } from '../../components/ui/Card';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { api } from '../../lib/api';
+import { descricaoComissao, ganhoDoItem } from '../../lib/financeiro';
 import { formatarMoeda } from '../../lib/format';
 import { texto, type Termo } from '../../lib/segmentos';
 import { MODELOS } from '../../components/RemuneracaoPicker';
@@ -92,8 +93,10 @@ function FinanceiroEmpresa() {
     queryFn: async () => (await api.get<OrdemServico[]>(`/empresas/${empresaId}/ordens-servico`)).data,
   });
   const { data: membros } = useQuery({
-    queryKey: ['membros', empresaId],
-    queryFn: async () => (await api.get<Membro[]>(`/empresas/${empresaId}/membros`)).data,
+    // Inclui quem já saiu: pode haver comissão a pagar dos passeios que a pessoa fez
+    queryKey: ['membros', empresaId, 'todos'],
+    queryFn: async () =>
+      (await api.get<Membro[]>(`/empresas/${empresaId}/membros`, { params: { incluirInativos: 'true' } })).data,
   });
 
   // Com um passeador filtrado, conta só a parte dele em cada atendimento
@@ -423,7 +426,8 @@ function unicos(pares: (readonly [string, string])[]) {
 const concluida = (os: OrdemServico) => os.status === 'FINALIZADO' || os.status === 'RECEBIDO';
 
 // Quanto pagar a cada passeador no mês e o que sobra para a empresa.
-// Comissão: a % de cada um sobre os passeios que ele concluiu. Salário: o valor fixo do mês.
+// Comissão: a % gravada em cada passeio concluído. Salário: o valor fixo do mês.
+// Quem foi removido da equipe continua aparecendo nos meses em que fez passeios.
 function PagamentoEquipe({
   ordensDoMes,
   membros,
@@ -441,16 +445,35 @@ function PagamentoEquipe({
 }) {
   const comissao = modelo === 'COMISSAO';
   const concluidas = ordensDoMes.filter(concluida);
-  const equipe = membros.filter((m) => m.papel === 'EXECUTOR' && (!executorId || m.id === executorId));
+  const itensDe = (id: string) => concluidas.flatMap((o) => o.itens.filter((i) => i.vinculoExecutorId === id));
+  const equipe = membros.filter(
+    (m) =>
+      m.papel === 'EXECUTOR' &&
+      (!executorId || m.id === executorId) &&
+      (m.status === 'ATIVO' || itensDe(m.id).length > 0),
+  );
   if (!equipe.length) return null;
 
   const linhas = equipe
     .map((m) => {
-      const itens = concluidas.flatMap((o) => o.itens.filter((i) => i.vinculoExecutorId === m.id));
+      const itens = itensDe(m.id);
+      const removido = m.status !== 'ATIVO';
       const faturado = itens.reduce((t, i) => t + Number(i.valor), 0);
-      const definido = comissao ? m.comissaoPercentual : m.salarioMensal;
-      const pagar = definido === null ? null : comissao ? (faturado * Number(definido)) / 100 : Number(definido);
-      return { id: m.id, nome: m.user.nome, qtd: itens.length, faturado, definido, pagar };
+      let pagar: number | null;
+      let descricao: string;
+      if (comissao) {
+        const percentual = descricaoComissao(itens, m.comissaoPercentual);
+        pagar = percentual === null ? null : itens.reduce((t, i) => t + ganhoDoItem(i, m.comissaoPercentual), 0);
+        descricao = percentual ?? 'Sem comissão definida';
+      } else if (removido) {
+        // Saiu no meio do caminho: o app não sabe quantos dias do salário são devidos
+        pagar = null;
+        descricao = 'Combine o salário proporcional';
+      } else {
+        pagar = m.salarioMensal === null ? null : Number(m.salarioMensal);
+        descricao = m.salarioMensal === null ? 'Sem salário definido' : 'Salário fixo';
+      }
+      return { id: m.id, nome: m.user.nome, qtd: itens.length, faturado, removido, descricao, pagar };
     })
     .sort((a, b) => (b.pagar ?? 0) - (a.pagar ?? 0));
 
@@ -458,7 +481,7 @@ function PagamentoEquipe({
     ? linhas.reduce((t, l) => t + l.faturado, 0)
     : concluidas.reduce((t, o) => t + Number(o.valorTotal), 0);
   const totalPagar = linhas.reduce((t, l) => t + (l.pagar ?? 0), 0);
-  const semValor = linhas.filter((l) => l.definido === null).length;
+  const semValor = linhas.filter((l) => l.pagar === null && !l.removido).length;
 
   return (
     <section className="overflow-hidden rounded-xl border border-border bg-panel shadow-card" aria-label="Pagamento da equipe">
@@ -493,21 +516,16 @@ function PagamentoEquipe({
         {linhas.map((l) => (
           <li key={l.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-border px-5 py-3 last:border-0 sm:px-6">
             <span className="min-w-0 flex-1 basis-40">
-              <span className="block truncate text-sm font-medium text-text">{l.nome}</span>
+              <span className="block truncate text-sm font-medium text-text">
+                {l.nome}
+                {l.removido && <span className="ml-1.5 text-xs font-normal text-text-subtle">(removido)</span>}
+              </span>
               <span className="block text-xs text-text-subtle">
                 {l.qtd} {l.qtd === 1 ? texto.min(termos.ordem) : texto.min(termos.ordem, true)} ·{' '}
                 {formatarMoeda(l.faturado)}
               </span>
             </span>
-            <span className="text-[13px] text-text-muted">
-              {l.definido === null
-                ? comissao
-                  ? 'Sem comissão definida'
-                  : 'Sem salário definido'
-                : comissao
-                  ? `${Number(l.definido).toLocaleString('pt-BR')}% de comissão`
-                  : 'Salário fixo'}
-            </span>
+            <span className="text-[13px] text-text-muted first-letter:uppercase">{l.descricao}</span>
             <span className={`num w-28 text-right text-sm font-semibold ${l.pagar === null ? 'text-text-subtle' : 'text-text'}`}>
               {l.pagar === null ? '—' : formatarMoeda(l.pagar)}
             </span>

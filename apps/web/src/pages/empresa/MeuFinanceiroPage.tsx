@@ -10,6 +10,7 @@ import { Button, IconButton } from '../../components/ui/Button';
 import { PageHeader, SectionTitle, Skeleton } from '../../components/ui/Card';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { api } from '../../lib/api';
+import { descricaoComissao, ganhoDoItem } from '../../lib/financeiro';
 import { formatarMoeda } from '../../lib/format';
 import { texto } from '../../lib/segmentos';
 import type { OrdemServico, OrdemServicoItem } from '../../types';
@@ -53,9 +54,8 @@ export function MeuFinanceiroPage() {
   const navigate = useNavigate();
   const [mes, setMes] = useState(() => inicioDoMes(new Date()));
   const comissao = modeloRemuneracao === 'COMISSAO';
-  const percentual = remuneracao?.comissaoPercentual === null || !remuneracao ? null : Number(remuneracao.comissaoPercentual);
+  const comissaoAtual = remuneracao?.comissaoPercentual ?? null;
   const salario = remuneracao?.salarioMensal === null || !remuneracao ? null : Number(remuneracao.salarioMensal);
-  const definido = comissao ? percentual !== null : salario !== null;
 
   const { data: ordens, isLoading } = useQuery({
     queryKey: ['ordens-servico', empresaId],
@@ -75,7 +75,10 @@ export function MeuFinanceiroPage() {
   const feitos = linhas.filter((l) => l.concluido);
   const previstos = linhas.filter((l) => !l.concluido);
   const somar = (lista: Linha[]) => lista.reduce((t, l) => t + Number(l.item.valor), 0);
-  const ganhoDe = (valor: number) => (percentual === null ? 0 : (valor * percentual) / 100);
+  const ganhoDe = (item: OrdemServicoItem) => ganhoDoItem(item, comissaoAtual);
+  const somarGanho = (lista: Linha[]) => lista.reduce((t, l) => t + ganhoDe(l.item), 0);
+  const textoComissao = descricaoComissao(feitos.map((l) => l.item), comissaoAtual);
+  const definido = comissao ? textoComissao !== null : salario !== null;
 
   // Últimos 6 meses até o mês escolhido, para o gráfico.
   // Comissão: quanto ganhou (ou o valor dos passeios, se a comissão não foi definida).
@@ -85,17 +88,17 @@ export function MeuFinanceiroPage() {
     const meus = (ordens ?? [])
       .filter((os) => noMes(os.dataAgendada, m) && CONCLUIDO.includes(os.status))
       .flatMap((os) => os.itens.filter((item) => item.vinculoExecutorId === vinculoId));
-    const valor = meus.reduce((t, item) => t + Number(item.valor), 0);
-    return metrica === 'quantidade' ? meus.length : metrica === 'ganho' ? ganhoDe(valor) : valor;
+    if (metrica === 'quantidade') return meus.length;
+    return meus.reduce((t, item) => t + (metrica === 'ganho' ? ganhoDe(item) : Number(item.valor)), 0);
   });
 
   // Por serviço, como no financeiro do admin: o que cada serviço rendeu a você no mês
-  const valorParaMim = (valor: number) => (comissao && definido ? ganhoDe(valor) : valor);
+  const valorParaMim = (item: OrdemServicoItem) => (comissao && definido ? ganhoDe(item) : Number(item.valor));
   const porServico: Fatia[] = [
     ...feitos
       .reduce((mapa, l) => {
         const atual = mapa.get(l.item.servicoId) ?? { chave: l.item.servicoId, nome: l.item.servico.nome, valor: 0, qtd: 0 };
-        atual.valor += valorParaMim(Number(l.item.valor));
+        atual.valor += valorParaMim(l.item);
         atual.qtd += 1;
         return mapa.set(l.item.servicoId, atual);
       }, new Map<string, Fatia>())
@@ -104,9 +107,8 @@ export function MeuFinanceiroPage() {
   const totalPorServico = porServico.reduce((t, f) => t + f.valor, 0);
 
   const faturadoFeito = somar(feitos);
-  const faturadoPrevisto = somar(previstos);
-  const ganho = comissao ? ganhoDe(faturadoFeito) : (salario ?? 0);
-  const ganhoPrevisto = comissao ? ganhoDe(faturadoPrevisto) : 0;
+  const ganho = comissao ? somarGanho(feitos) : (salario ?? 0);
+  const ganhoPrevisto = comissao ? somarGanho(previstos) : 0;
   const ehMesAtual = mes.getTime() === inicioDoMes(new Date()).getTime();
   const passeios = (n: number) => `${n} ${texto.min(termos.ordem, n !== 1)}`;
 
@@ -165,9 +167,9 @@ export function MeuFinanceiroPage() {
                 <p className="num mt-1.5 text-[28px] font-semibold leading-none tracking-[-0.02em] text-text">
                   {definido ? formatarMoeda(ganho) : '—'}
                 </p>
-                <p className="mt-2 text-[13px] text-text-subtle">
+                <p className="mt-2 text-[13px] text-text-subtle first-letter:uppercase">
                   {comissao
-                    ? `${percentual !== null ? `${percentual.toLocaleString('pt-BR')}% de comissão` : MODELOS.COMISSAO.titulo} sobre ${passeios(feitos.length)} ${texto.concluidos(termos.ordem)} (${formatarMoeda(faturadoFeito)})`
+                    ? `${textoComissao ?? MODELOS.COMISSAO.titulo} sobre ${passeios(feitos.length)} ${texto.concluidos(termos.ordem)} (${formatarMoeda(faturadoFeito)})`
                     : `${MODELOS.SALARIO.titulo} · ${passeios(feitos.length)} ${texto.concluidos(termos.ordem)} no mês`}
                 </p>
               </div>
@@ -214,7 +216,7 @@ export function MeuFinanceiroPage() {
                   <LinhaPasseio
                     key={l.item.id}
                     linha={l}
-                    ganho={comissao && definido ? ganhoDe(Number(l.item.valor)) : null}
+                    ganho={comissao && definido ? ganhoDe(l.item) : null}
                     onAbrir={() => navigate(`../ordens-servico/${l.os.id}`)}
                   />
                 ))}

@@ -5,15 +5,12 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PapelVinculo, Prisma, StatusVinculo, Vinculo } from '@prisma/client';
+import { VINCULO_SEGURO } from '../common/selects';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateAssistidoDto, UpdateAssistidoDto } from './dto/assistido.dto';
 
 const INCLUDE_ASSISTIDO = {
-  vinculoCliente: {
-    include: {
-      user: { select: { id: true, nome: true, email: true, telefone: true } },
-    },
-  },
+  vinculoCliente: VINCULO_SEGURO,
 };
 
 // Remove linhas vazias das listas do briefing

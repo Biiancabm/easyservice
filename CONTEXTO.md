@@ -1,7 +1,7 @@
 # easyService — contexto do projeto
 
 > Documento para dar contexto a conversas com o Claude sobre o projeto.
-> Última atualização: 23/11/2026. (O projeto se chamava "Universal"; a pasta e o banco ainda usam esse nome.)
+> Última atualização: 21/12/2026. (O projeto se chamava "Universal"; a pasta e o banco ainda usam esse nome.)
 
 ## O que é
 
@@ -26,7 +26,9 @@ Uma pessoa tem **uma conta** e pode participar de **várias empresas**, com um p
 ## Funcionalidades prontas
 
 **Conta**
-- Cadastro, login (JWT de 1 dia), editar perfil, trocar senha, "esqueci a senha" (link de 1 hora)
+- Cadastro, login (JWT de 1 dia), "esqueci a senha" (link de 1 hora)
+- Email sempre em minúsculas: `Ana@x.com` e `ana@x.com` são a mesma conta (`EmailNormalizado`)
+- Editar perfil e trocar senha existem **só na API**: falta a tela
 - Limite de 10 tentativas por minuto em login, cadastro, esqueci e redefinir senha
 
 **Empresa**
@@ -35,21 +37,25 @@ Uma pessoa tem **uma conta** e pode participar de **várias empresas**, com um p
 - Só cria empresa quem não participa de nenhuma ou já é ADMIN em alguma
 
 **Equipe e convites**
-- Convite por link ou email (72 h). Convite de passeador já habilita os serviços escolhidos; convite de cliente já define o passeador responsável
+- Convite por link ou email (72 h), **para uma pessoa só**: depois de usado, o link não funciona mais. Convite de passeador já habilita os serviços escolhidos; convite de cliente já define o passeador responsável
 - Botão de copiar o link funciona também pelo IP da rede (sem https)
 - Cada cliente tem **um** passeador responsável. Na Equipe, o admin define a comissão ou o salário de cada passeador
+- Quem tem passeio aberto não pode ser removido: antes, o admin troca o passeador (no detalhe do passeio, mantendo o valor), conclui ou cancela
 
 **Serviços**
-- Catálogo: nome, descrição, valor, quem faz, checklist do relatório (`CHECKBOX`, `TEXTO_CURTO`, `TEXTO_LONGO`, obrigatórios e ordem)
+- Catálogo: nome, descrição, valor, **duração** (para achar conflitos de horário), quem faz, checklist do relatório (`CHECKBOX`, `TEXTO_CURTO`, `TEXTO_LONGO`, obrigatórios e ordem)
 - **Preço próprio do passeador**: ele pede outro valor; vale depois que o admin aprova. O admin pode voltar ao preço da empresa
+- **Preço por cliente**: em Equipe > Preços, o admin combina um valor por serviço com um cliente (ex.: mais baixo por ele ter vários pets). Vale acima do preço do passeador e do da empresa, só nos próximos agendamentos. Veem: o admin, o cliente e o passeador responsável
 - **Passeador cria serviço**: fica "aguardando aprovação" (não pode ser agendado, só ele e o admin veem) até o admin aprovar ou recusar
 
 **Passeios (ordens de serviço)**
 - Status: `PENDENTE_EXECUTOR` (cliente pediu) / `PENDENTE_CLIENTE` (passeador agendou) → `AGENDADO` → `EXECUTANDO` → `FINALIZADO`; também `CANCELADO` e `RECUSADO`. `RECEBIDO` existe no banco mas não é usado
 - **Quem cria e quem aceita**: admin agenda já confirmado; passeador agenda para os próprios clientes e o cliente aceita/recusa; cliente pede ao passeador responsável, que aceita/recusa. Quem pediu pode desistir
-- Valor do item = preço próprio aprovado do passeador, ou o preço do catálogo
+- Valor do item = preço combinado com o cliente; sem ele, o preço próprio aprovado do passeador; sem os dois, o do catálogo
 - Relatório por item (início/fim, checklist, observações, **fotos enviadas pelo celular**). Com todos os itens com relatório, vira `FINALIZADO`
 - "Passeio já concluído": depois do horário, o passeador registra o relatório sem ter apertado "iniciar"
+- **Conflito de horário**: se o passeador já tem passeio aberto naquele período, o cliente é bloqueado (sem saber de quem é) e o admin ou passeador recebe um aviso e pode confirmar (`permitirConflito`, para passeio em grupo). Vale ao agendar, aceitar pedido e trocar passeador. Dois pets do mesmo cliente no mesmo horário não são conflito
+- Passeio já pago não pode ser cancelado: antes, o admin desfaz o recebimento
 - **Avisos no menu**: número no menu com o que espera resposta (pedidos para o passeador, agendamentos para o cliente, aprovações para o admin). Atualiza sozinho a cada minuto e aparece no título da aba. Ainda **não há notificação push nem email** desses eventos
 
 **Pets (assistidos)**
@@ -61,6 +67,9 @@ Uma pessoa tem **uma conta** e pode participar de **várias empresas**, com um p
 - Marcar como recebido (forma + data), "Em aberto" por cliente, ranking por serviço e por passeador
 - **Gráfico de barras dos últimos 6 meses**
 - **Pagamento da equipe**: quanto pagar a cada passeador (comissão sobre os passeios concluídos ou salário) e quanto fica para a empresa
+- A comissão é **gravada no passeio quando ele é concluído** (`OrdemServicoItem.comissaoPercentual`): mudar a comissão não altera o passado. Quem foi removido continua aparecendo nos meses em que fez passeios
+- Comissão e salário nunca vão para o cliente nem para outro passeador (`apresentar` e `VINCULO_SEGURO`)
+- **Limite conhecido:** o salário fixo e a troca de comissão para salário ainda usam o valor atual em meses antigos (falta um "fechar o mês")
 - Pedidos não aceitos, cancelados e recusados ficam fora das contas
 
 **Financeiro do passeador**
@@ -83,15 +92,20 @@ Como rodar: `docker compose up -d`, depois `npm run dev:api` (porta 3000) e `npm
 
 Pelo celular na mesma rede: `http://<IP do computador>:5173`. Redes de empresa/faculdade costumam isolar os aparelhos; nesse caso use o roteador do celular. Instalar como app exige **https** (ou localhost), então pelo IP da rede não aparece o botão de instalar.
 
+**Testes** (precisam do banco do Docker ligado): `npm run test:e2e --workspace=api`. Rodam em um banco separado, `universal_test`, e cobrem comissão, convites, remoção, cancelamento, conflitos, status e isolamento entre empresas.
+
+**Produção:** Vercel (`vercel.json`), com a API como função (`api/index.js`), fotos no Vercel Blob e banco Neon. As migrations rodam sozinhas no deploy de produção.
+
 ### Modelo de dados (Prisma)
 
 - `User`, `RedefinicaoSenha`
 - `Empresa`: nome, documento, telefone, `segmento` (só `PET`), `modeloRemuneracao` (`COMISSAO`/`SALARIO`), logoUrl
 - `Vinculo`: user + empresa + papel + status; cliente tem `vinculoResponsavelId`; passeador tem `comissaoPercentual` e `salarioMensal`
 - `Convite`: papel, token, email, expiração, responsável (cliente), `servicoIds` (passeador)
-- `Servico`: nome, descrição, valor, ativo, `aprovado`, `criadoPorVinculoId`
+- `Servico`: nome, descrição, valor, `duracaoMinutos`, ativo, `aprovado`, `criadoPorVinculoId`
 - `ExecutorServico`: quem faz qual serviço, com `valor` próprio aprovado e `valorProposto` aguardando
-- `CampoRelatorio`, `OrdemServico` (status, data, valor, pagoEm, formaPagamento, assistido), `OrdemServicoItem`, `Relatorio` (fotos), `RelatorioValor`
+- `PrecoCliente`: cliente + serviço + valor combinado
+- `CampoRelatorio`, `OrdemServico` (status, data, valor, pagoEm, formaPagamento, assistido), `OrdemServicoItem` (valor e `comissaoPercentual` gravados), `Relatorio` (fotos), `RelatorioValor`
 - `Assistido`: o pet (nome, foto, dados, informações, lembretes)
 
 ### Principais rotas da API
@@ -100,7 +114,8 @@ Pelo celular na mesma rede: `http://<IP do computador>:5173`. Redes de empresa/f
 - `empresas`: criar, minhas (com responsável e remuneração), dados, membros, clientes, responsável, `PATCH membros/:id/remuneracao`, serviços sugeridos
 - `empresas/:id/convites` e `convites/:token`
 - `empresas/:id/servicos`: CRUD, executores, campos-relatorio, `POST/DELETE :id/meu-preco`, `PATCH/DELETE :id/executores/:vid/preco`, `PATCH :id/aprovacao`, `DELETE :id/pedido`
-- `empresas/:id/ordens-servico`: criar, listar, detalhe, status, pagamento, relatório
+- `GET/PUT empresas/:id/clientes/:vinculoId/precos`: preços combinados com o cliente
+- `empresas/:id/ordens-servico`: criar, listar, detalhe, status, pagamento, relatório, `PATCH :id/itens/:itemId/executor` (trocar passeador)
 - `empresas/:id/assistidos`
 - `POST uploads` (foto, logado, JPG/PNG/WebP até 5 MB) e `GET /uploads/<arquivo>`
 
@@ -108,10 +123,10 @@ Controle de acesso por empresa: `EmpresaRoleGuard` + `@Roles(...)`; cada serviç
 
 ## Pendências conhecidas (antes de colocar no ar)
 
-- **Nada usado por pessoas reais ainda.** Nenhum deploy
-- **Fotos no disco do servidor** (`apps/api/uploads`): em hospedagens que apagam o disco a cada publicação (Railway, Render), as fotos somem. Mover para armazenamento externo (S3, Cloudflare R2, Cloudinary) antes do deploy. Também não há cota por usuário
+- **Nada usado por pessoas reais ainda**
+- **Fotos**: no computador ficam em `apps/api/uploads`; na Vercel, no Vercel Blob. Ainda não há cota por usuário
 - **Notificações**: pedidos e aceites só aparecem com o app aberto. Faltam email ou push (e o link do relatório para WhatsApp)
 - **SMTP** não configurado: emails só aparecem no console da API
-- **Testes automatizados**: só o de exemplo. Prioridade: máquina de status dos passeios, cálculo do financeiro e isolamento entre empresas
+- **Testes automatizados**: as regras da API estão cobertas; falta testar as contas do financeiro que ficam no site (`lib/financeiro.ts` e as páginas)
+- **Antes do deploy com a migration `email_minusculo`**: conferir se há contas que só diferem por maiúsculas (a consulta está no arquivo da migration)
 - **Em produção** o site precisa ser servido no mesmo endereço da API (proxy de `/api` e `/uploads`), com https
-- Trabalho desta fase ainda **não commitado** no git

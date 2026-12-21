@@ -1,5 +1,6 @@
-import { IsArray, IsEmail, IsIn, IsInt, IsOptional, IsString, Min } from 'class-validator';
+import { IsArray, IsIn, IsInt, IsOptional, IsString, Min } from 'class-validator';
 import { PapelVinculo } from '@prisma/client';
+import { EmailNormalizado } from '../../common/decorators/email-normalizado.decorator';
 
 export class CreateConviteDto {
   @IsIn([PapelVinculo.EXECUTOR, PapelVinculo.CLIENTE])
@@ -11,7 +12,7 @@ export class CreateConviteDto {
   validadeHoras?: number;
 
   @IsOptional()
-  @IsEmail()
+  @EmailNormalizado()
   emailConvidado?: string;
 
   // Convite de cliente: funcionário que vai atendê-lo

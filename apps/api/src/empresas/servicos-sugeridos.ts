@@ -10,6 +10,7 @@ interface ServicoSugerido {
   nome: string;
   descricao: string;
   valor: number;
+  duracaoMinutos: number;
   campos: CampoSugerido[];
 }
 
@@ -30,18 +31,21 @@ export const SERVICOS_SUGERIDOS: Record<Segmento, ServicoSugerido[]> = {
       nome: 'Passeio de 30 minutos',
       descricao: 'Passeio individual pelo bairro',
       valor: 35,
+      duracaoMinutos: 30,
       campos: CAMPOS_PASSEIO,
     },
     {
       nome: 'Passeio de 1 hora',
       descricao: 'Passeio mais longo, ideal para cães agitados',
       valor: 55,
+      duracaoMinutos: 60,
       campos: CAMPOS_PASSEIO,
     },
     {
       nome: 'Visita pet sitter',
       descricao: 'Visita na casa do cliente para alimentar, brincar e cuidar',
       valor: 60,
+      duracaoMinutos: 60,
       campos: [
         { rotulo: 'Comida e água repostas', tipo: CHECKBOX, obrigatorio: true },
         { rotulo: 'Ambiente limpo', tipo: CHECKBOX },

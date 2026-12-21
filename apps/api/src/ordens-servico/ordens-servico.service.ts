@@ -1,31 +1,83 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { PapelVinculo, StatusOS, StatusVinculo, Vinculo } from '@prisma/client';
+import { PapelVinculo, Prisma, Servico, StatusOS, StatusVinculo, Vinculo } from '@prisma/client';
+import { VINCULO_SEGURO } from '../common/selects';
 import { PrismaService } from '../prisma/prisma.service';
+import { gravarComissao } from './comissao';
 import { CreateOrdemServicoDto } from './dto/create-ordem-servico.dto';
 import { CreateRelatorioDto } from './dto/create-relatorio.dto';
 import { RegistrarPagamentoDto } from './dto/registrar-pagamento.dto';
+import { TrocarExecutorDto } from './dto/trocar-executor.dto';
 import { UpdateStatusOrdemServicoDto } from './dto/update-status-ordem-servico.dto';
 
-const USER_SEGURO = {
-  select: { id: true, nome: true, email: true, telefone: true },
-};
-
 const INCLUDE_PADRAO = {
-  vinculoCliente: { include: { user: USER_SEGURO } },
+  vinculoCliente: VINCULO_SEGURO,
   assistido: true,
   itens: {
     include: {
       servico: { include: { camposRelatorio: { orderBy: { ordem: 'asc' as const } } } },
-      vinculoExecutor: { include: { user: USER_SEGURO } },
+      vinculoExecutor: VINCULO_SEGURO,
       relatorio: { include: { valores: true } },
     },
   },
 };
+
+type OrdemCompleta = Prisma.OrdemServicoGetPayload<{ include: typeof INCLUDE_PADRAO }>;
+
+// Passeios que ainda ocupam a agenda (os pedidos sem resposta também seguram o horário)
+const STATUS_ABERTOS: StatusOS[] = [
+  StatusOS.PENDENTE_CLIENTE,
+  StatusOS.PENDENTE_EXECUTOR,
+  StatusOS.AGENDADO,
+  StatusOS.EXECUTANDO,
+];
+
+// Situações sem valor a receber: ficam fora das contas do financeiro
+const STATUS_SEM_VALOR: StatusOS[] = [
+  StatusOS.CANCELADO,
+  StatusOS.RECUSADO,
+  StatusOS.PENDENTE_CLIENTE,
+  StatusOS.PENDENTE_EXECUTOR,
+];
+
+const MINUTO = 60_000;
+const SEMANA = 7 * 24 * 60 * MINUTO;
+
+// A comissão de cada item só vai para o administrador e para o próprio passeador
+function apresentar(ordem: OrdemCompleta, vinculo: Vinculo) {
+  return {
+    ...ordem,
+    itens: ordem.itens.map(({ comissaoPercentual, ...item }) =>
+      vinculo.papel === PapelVinculo.ADMIN || item.vinculoExecutorId === vinculo.id
+        ? { ...item, comissaoPercentual }
+        : item,
+    ),
+  };
+}
+
+interface PasseioNaAgenda {
+  vinculoExecutorId: string;
+  inicio: Date;
+  minutos: number;
+  vinculoClienteId: string;
+  assistidoId: string | null;
+  ignorarOrdemId?: string;
+}
+
+// Quanto tempo o passeador fica ocupado: a soma dos serviços dele nesse passeio
+function minutosDoExecutor(
+  itens: { vinculoExecutorId: string; servico: { duracaoMinutos: number } }[],
+  vinculoExecutorId: string,
+) {
+  return itens
+    .filter((i) => i.vinculoExecutorId === vinculoExecutorId)
+    .reduce((total, i) => total + i.servico.duracaoMinutos, 0);
+}
 
 @Injectable()
 export class OrdensServicoService {
@@ -113,7 +165,7 @@ export class OrdensServicoService {
     }
 
     const itensPreparados = await Promise.all(
-      dto.itens.map((item) => this.prepararItem(empresaId, item)),
+      dto.itens.map((item) => this.prepararItem(empresaId, vinculoCliente.id, item)),
     );
 
     const valorTotal = itensPreparados.reduce(
@@ -121,13 +173,29 @@ export class OrdensServicoService {
       0,
     );
 
-    return this.prisma.ordemServico.create({
+    const inicio = new Date(dto.dataAgendada);
+    const minutosPorExecutor = new Map<string, number>();
+    for (const item of itensPreparados) {
+      const minutos = minutosPorExecutor.get(item.vinculoExecutorId) ?? 0;
+      minutosPorExecutor.set(item.vinculoExecutorId, minutos + item.duracaoMinutos);
+    }
+    for (const [vinculoExecutorId, minutos] of minutosPorExecutor) {
+      await this.garantirHorarioLivre(vinculoCriador, dto.permitirConflito, {
+        vinculoExecutorId,
+        inicio,
+        minutos,
+        vinculoClienteId,
+        assistidoId: dto.assistidoId ?? null,
+      });
+    }
+
+    const ordemServico = await this.prisma.ordemServico.create({
       data: {
         empresaId,
         vinculoClienteId,
         status: statusInicial,
         assistidoId: dto.assistidoId,
-        dataAgendada: new Date(dto.dataAgendada),
+        dataAgendada: inicio,
         observacoes: dto.observacoes,
         valorTotal,
         criadoPorId,
@@ -141,15 +209,17 @@ export class OrdensServicoService {
       },
       include: INCLUDE_PADRAO,
     });
+    return apresentar(ordemServico, vinculoCriador);
   }
 
   async findAllDaEmpresa(empresaId: string, vinculo: Vinculo) {
     const where = this.buildWhereVisibilidade(empresaId, vinculo);
-    return this.prisma.ordemServico.findMany({
+    const ordens = await this.prisma.ordemServico.findMany({
       where,
       include: INCLUDE_PADRAO,
       orderBy: { dataAgendada: 'desc' },
     });
+    return ordens.map((ordem) => apresentar(ordem, vinculo));
   }
 
   async findOne(empresaId: string, ordemServicoId: string, vinculo: Vinculo) {
@@ -163,7 +233,7 @@ export class OrdensServicoService {
     }
 
     this.garantirVisibilidade(ordemServico, vinculo);
-    return ordemServico;
+    return apresentar(ordemServico, vinculo);
   }
 
   async updateStatus(
@@ -192,11 +262,87 @@ export class OrdensServicoService {
       );
     }
 
-    return this.prisma.ordemServico.update({
+
+    // Cancelar um passeio pago faria o dinheiro sumir das contas sem ninguém perceber
+    if (ordemServico.pagoEm && STATUS_SEM_VALOR.includes(dto.status)) {
+      throw new ConflictException(
+        vinculo.papel === PapelVinculo.ADMIN
+          ? 'Esse passeio já foi pago. Desfaça o recebimento antes de cancelar.'
+          : 'Esse passeio já foi pago. Fale com a empresa para cancelar.',
+      );
+    }
+
+    // Quem aceita o pedido do cliente confere a própria agenda. No caminho contrário não
+    // precisa: o passeador já conferiu quando agendou.
+    if (aceitando && ordemServico.status === StatusOS.PENDENTE_EXECUTOR) {
+      const executores = new Set(ordemServico.itens.map((i) => i.vinculoExecutorId));
+      for (const vinculoExecutorId of executores) {
+        await this.garantirHorarioLivre(vinculo, dto.permitirConflito, {
+          vinculoExecutorId,
+          inicio: ordemServico.dataAgendada,
+          minutos: minutosDoExecutor(ordemServico.itens, vinculoExecutorId),
+          vinculoClienteId: ordemServico.vinculoClienteId,
+          assistidoId: ordemServico.assistidoId,
+          ignorarOrdemId: ordemServico.id,
+        });
+      }
+    }
+
+    const atualizada = await this.prisma.$transaction(async (tx) => {
+      if (dto.status === StatusOS.FINALIZADO) {
+        await gravarComissao(tx, { ordemServicoId });
+      }
+      return tx.ordemServico.update({
+        where: { id: ordemServicoId },
+        data: { status: dto.status },
+        include: INCLUDE_PADRAO,
+      });
+    });
+    return apresentar(atualizada, vinculo);
+  }
+
+  // Admin passa um serviço para outro passeador (ex.: antes de remover alguém da equipe).
+  // O valor continua o mesmo: foi o combinado com o cliente.
+  async trocarExecutor(
+    empresaId: string,
+    ordemServicoId: string,
+    itemId: string,
+    vinculo: Vinculo,
+    dto: TrocarExecutorDto,
+  ) {
+    const ordemServico = await this.prisma.ordemServico.findUnique({
       where: { id: ordemServicoId },
-      data: { status: dto.status },
       include: INCLUDE_PADRAO,
     });
+    if (!ordemServico || ordemServico.empresaId !== empresaId) {
+      throw new NotFoundException('Ordem de serviço não encontrada');
+    }
+    const item = ordemServico.itens.find((i) => i.id === itemId);
+    if (!item) {
+      throw new NotFoundException('Item da ordem de serviço não encontrado');
+    }
+    if (!STATUS_ABERTOS.includes(ordemServico.status) || item.relatorio) {
+      throw new BadRequestException('Só dá para trocar o passeador de um passeio que ainda não foi feito');
+    }
+    if (item.vinculoExecutorId === dto.vinculoExecutorId) {
+      throw new BadRequestException('Esse passeador já é o responsável por esse passeio');
+    }
+
+    await this.buscarAssociacao(empresaId, item.servico, dto.vinculoExecutorId);
+    await this.garantirHorarioLivre(vinculo, dto.permitirConflito, {
+      vinculoExecutorId: dto.vinculoExecutorId,
+      inicio: ordemServico.dataAgendada,
+      minutos: item.servico.duracaoMinutos,
+      vinculoClienteId: ordemServico.vinculoClienteId,
+      assistidoId: ordemServico.assistidoId,
+      ignorarOrdemId: ordemServico.id,
+    });
+
+    await this.prisma.ordemServicoItem.update({
+      where: { id: itemId },
+      data: { vinculoExecutorId: dto.vinculoExecutorId },
+    });
+    return this.findOne(empresaId, ordemServicoId, vinculo);
   }
 
   async registrarPagamento(
@@ -219,13 +365,7 @@ export class OrdensServicoService {
       });
     }
 
-    const semValor: StatusOS[] = [
-      StatusOS.CANCELADO,
-      StatusOS.RECUSADO,
-      StatusOS.PENDENTE_CLIENTE,
-      StatusOS.PENDENTE_EXECUTOR,
-    ];
-    if (semValor.includes(ordemServico.status)) {
+    if (STATUS_SEM_VALOR.includes(ordemServico.status)) {
       throw new BadRequestException(
         'Só um atendimento confirmado tem valor a receber',
       );
@@ -309,43 +449,41 @@ export class OrdensServicoService {
       }
     }
 
-    await this.prisma.relatorio.create({
-      data: {
-        ordemServicoItemId: itemId,
-        horaInicio: new Date(dto.horaInicio),
-        horaFim: new Date(dto.horaFim),
-        observacoes: dto.observacoes,
-        fotos: dto.fotos ?? [],
-        valores: {
-          create: Array.from(valoresPorCampo.entries()).map(([campoId, valor]) => ({
-            campoId,
-            valor,
-          })),
+    await this.prisma.$transaction(async (tx) => {
+      await tx.relatorio.create({
+        data: {
+          ordemServicoItemId: itemId,
+          horaInicio: new Date(dto.horaInicio),
+          horaFim: new Date(dto.horaFim),
+          observacoes: dto.observacoes,
+          fotos: dto.fotos ?? [],
+          valores: {
+            create: Array.from(valoresPorCampo.entries()).map(([campoId, valor]) => ({
+              campoId,
+              valor,
+            })),
+          },
         },
-      },
-    });
-
-    const itensAtualizados = await this.prisma.ordemServicoItem.findMany({
-      where: { ordemServicoId },
-      include: { relatorio: true },
-    });
-    const todosFinalizados = itensAtualizados.every((i) => i.relatorio);
-
-    if (todosFinalizados) {
-      await this.prisma.ordemServico.update({
-        where: { id: ordemServicoId },
-        data: { status: StatusOS.FINALIZADO },
       });
-    }
+      await gravarComissao(tx, { id: itemId });
 
-    return this.prisma.ordemServico.findUnique({
-      where: { id: ordemServicoId },
-      include: INCLUDE_PADRAO,
+      const semRelatorio = await tx.ordemServicoItem.count({
+        where: { ordemServicoId, relatorio: null },
+      });
+      if (semRelatorio === 0) {
+        await tx.ordemServico.update({
+          where: { id: ordemServicoId },
+          data: { status: StatusOS.FINALIZADO },
+        });
+      }
     });
+
+    return this.findOne(empresaId, ordemServicoId, vinculo);
   }
 
   private async prepararItem(
     empresaId: string,
+    vinculoClienteId: string,
     item: { servicoId: string; vinculoExecutorId: string },
   ) {
     const servico = await this.prisma.servico.findUnique({
@@ -357,8 +495,26 @@ export class OrdensServicoService {
       );
     }
 
+    const associacao = await this.buscarAssociacao(empresaId, servico, item.vinculoExecutorId);
+
+    const precoCliente = await this.prisma.precoCliente.findUnique({
+      where: { vinculoClienteId_servicoId: { vinculoClienteId, servicoId: servico.id } },
+    });
+
+    // Vale o preço combinado com o cliente; sem ele, o preço próprio do passeador
+    // (aprovado pelo admin); sem os dois, o do catálogo
+    return {
+      servicoId: item.servicoId,
+      vinculoExecutorId: item.vinculoExecutorId,
+      valor: Number(precoCliente?.valor ?? associacao.valor ?? servico.valor),
+      duracaoMinutos: servico.duracaoMinutos,
+    };
+  }
+
+  // Confere se o passeador está ativo na empresa e faz esse serviço
+  private async buscarAssociacao(empresaId: string, servico: Servico, vinculoExecutorId: string) {
     const vinculoExecutor = await this.prisma.vinculo.findUnique({
-      where: { id: item.vinculoExecutorId },
+      where: { id: vinculoExecutorId },
     });
     if (
       !vinculoExecutor ||
@@ -367,15 +523,15 @@ export class OrdensServicoService {
       vinculoExecutor.status !== StatusVinculo.ATIVO
     ) {
       throw new BadRequestException(
-        `Executor ${item.vinculoExecutorId} inválido para essa empresa`,
+        `Executor ${vinculoExecutorId} inválido para essa empresa`,
       );
     }
 
     const associacao = await this.prisma.executorServico.findUnique({
       where: {
         vinculoExecutorId_servicoId: {
-          vinculoExecutorId: item.vinculoExecutorId,
-          servicoId: item.servicoId,
+          vinculoExecutorId,
+          servicoId: servico.id,
         },
       },
     });
@@ -384,13 +540,67 @@ export class OrdensServicoService {
         `Esse executor não está habilitado para o serviço ${servico.nome}`,
       );
     }
+    return associacao;
+  }
 
-    // Vale o preço próprio do passeador (aprovado pelo admin), se ele tiver um
-    return {
-      servicoId: item.servicoId,
-      vinculoExecutorId: item.vinculoExecutorId,
-      valor: Number(associacao.valor ?? servico.valor),
-    };
+  // Dois passeios do mesmo passeador no mesmo horário: o cliente precisa escolher outro;
+  // o admin e o passeador são avisados e podem confirmar (passeio em grupo existe).
+  private async garantirHorarioLivre(
+    quemPede: Vinculo,
+    permitirConflito: boolean | undefined,
+    passeio: PasseioNaAgenda,
+  ) {
+    const ehCliente = quemPede.papel === PapelVinculo.CLIENTE;
+    if (permitirConflito && !ehCliente) return;
+
+    const conflitos = await this.buscarConflitos(passeio);
+    if (!conflitos.length) return;
+
+    // O cliente não fica sabendo quem são os outros clientes
+    if (ehCliente) {
+      throw new ConflictException({
+        message: 'Esse horário não está disponível. Escolha outro.',
+        codigo: 'CONFLITO_HORARIO',
+      });
+    }
+    const passeador = conflitos[0].itens.find(
+      (i) => i.vinculoExecutorId === passeio.vinculoExecutorId,
+    )!.vinculoExecutor.user.nome;
+    throw new ConflictException({
+      message: `${passeador} já tem passeio marcado nesse horário.`,
+      codigo: 'CONFLITO_HORARIO',
+      conflitos: conflitos.map((o) => ({
+        ordemServicoId: o.id,
+        dataAgendada: o.dataAgendada,
+        cliente: o.vinculoCliente.user.nome,
+        assistido: o.assistido?.nome ?? null,
+      })),
+    });
+  }
+
+  private async buscarConflitos(passeio: PasseioNaAgenda) {
+    const inicio = passeio.inicio.getTime();
+    const fim = inicio + passeio.minutos * MINUTO;
+    const candidatas = await this.prisma.ordemServico.findMany({
+      where: {
+        id: { not: passeio.ignorarOrdemId },
+        status: { in: STATUS_ABERTOS },
+        dataAgendada: { gt: new Date(inicio - SEMANA), lt: new Date(fim) },
+        itens: { some: { vinculoExecutorId: passeio.vinculoExecutorId } },
+      },
+      include: INCLUDE_PADRAO,
+      orderBy: { dataAgendada: 'asc' },
+    });
+
+    return candidatas.filter((outra) => {
+      // Dois pets do mesmo cliente passeiam juntos: não é conflito
+      const outroPetDoMesmoCliente =
+        outra.vinculoClienteId === passeio.vinculoClienteId &&
+        outra.assistidoId !== passeio.assistidoId;
+      if (outroPetDoMesmoCliente) return false;
+      const minutos = minutosDoExecutor(outra.itens, passeio.vinculoExecutorId);
+      return outra.dataAgendada.getTime() + minutos * MINUTO > inicio;
+    });
   }
 
   private buildWhereVisibilidade(empresaId: string, vinculo: Vinculo) {

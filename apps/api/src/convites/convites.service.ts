@@ -12,6 +12,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { CreateConviteDto } from './dto/create-convite.dto';
 
 const VALIDADE_HORAS_PADRAO = 72;
+const MENSAGEM_JA_USADO = 'Esse convite já foi usado. Peça um novo para a empresa.';
 
 @Injectable()
 export class ConvitesService {
@@ -81,7 +82,7 @@ export class ConvitesService {
 
   async findAtivosDaEmpresa(empresaId: string) {
     return this.prisma.convite.findMany({
-      where: { empresaId, expiraEm: { gt: new Date() } },
+      where: { empresaId, usadoEm: null, expiraEm: { gt: new Date() } },
       orderBy: { criadoEm: 'desc' },
     });
   }
@@ -137,48 +138,55 @@ export class ConvitesService {
     const vinculoResponsavelId =
       convite.papel === PapelVinculo.CLIENTE ? convite.vinculoResponsavelId : null;
 
-    const vinculo = vinculoExistente
-      ? await this.prisma.vinculo.update({
-          where: { id: vinculoExistente.id },
-          data: {
-            papel: convite.papel,
-            status: StatusVinculo.ATIVO,
-            vinculoResponsavelId,
-          },
-        })
-      : await this.prisma.vinculo.create({
-          data: {
-            userId,
+    return this.prisma.$transaction(async (tx) => {
+      // Cada convite vale para uma pessoa. O filtro por usadoEm garante isso mesmo com
+      // duas pessoas aceitando ao mesmo tempo.
+      const { count } = await tx.convite.updateMany({
+        where: { id: convite.id, usadoEm: null },
+        data: { usadoEm: new Date() },
+      });
+      if (count === 0) {
+        throw new ForbiddenException(MENSAGEM_JA_USADO);
+      }
+
+      const vinculo = vinculoExistente
+        ? await tx.vinculo.update({
+            where: { id: vinculoExistente.id },
+            data: {
+              papel: convite.papel,
+              status: StatusVinculo.ATIVO,
+              vinculoResponsavelId,
+            },
+          })
+        : await tx.vinculo.create({
+            data: {
+              userId,
+              empresaId: convite.empresaId,
+              papel: convite.papel,
+              status: StatusVinculo.ATIVO,
+              vinculoResponsavelId,
+            },
+          });
+
+      // Passeador já entra habilitado nos serviços escolhidos no convite (os ainda ativos)
+      if (convite.papel === PapelVinculo.EXECUTOR && convite.servicoIds.length) {
+        const ativos = await tx.servico.findMany({
+          where: {
+            id: { in: convite.servicoIds },
             empresaId: convite.empresaId,
-            papel: convite.papel,
-            status: StatusVinculo.ATIVO,
-            vinculoResponsavelId,
+            ativo: true,
+            aprovado: true,
           },
+          select: { id: true },
         });
+        await tx.executorServico.createMany({
+          data: ativos.map((s) => ({ servicoId: s.id, vinculoExecutorId: vinculo.id })),
+          skipDuplicates: true,
+        });
+      }
 
-    // Passeador já entra habilitado nos serviços escolhidos no convite (os ainda ativos)
-    if (convite.papel === PapelVinculo.EXECUTOR && convite.servicoIds.length) {
-      const ativos = await this.prisma.servico.findMany({
-        where: {
-          id: { in: convite.servicoIds },
-          empresaId: convite.empresaId,
-          ativo: true,
-          aprovado: true,
-        },
-        select: { id: true },
-      });
-      await this.prisma.executorServico.createMany({
-        data: ativos.map((s) => ({ servicoId: s.id, vinculoExecutorId: vinculo.id })),
-        skipDuplicates: true,
-      });
-    }
-
-    await this.prisma.convite.update({
-      where: { id: convite.id },
-      data: { usadoEm: new Date() },
+      return vinculo;
     });
-
-    return vinculo;
   }
 
   private async buscarValido(token: string) {
@@ -189,6 +197,9 @@ export class ConvitesService {
 
     if (!convite) {
       throw new NotFoundException('Convite não encontrado');
+    }
+    if (convite.usadoEm) {
+      throw new ForbiddenException(MENSAGEM_JA_USADO);
     }
     if (convite.expiraEm < new Date()) {
       throw new ForbiddenException('Esse convite expirou');

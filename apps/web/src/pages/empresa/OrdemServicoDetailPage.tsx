@@ -1,10 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { isAxiosError } from 'axios';
-import { ArrowLeft, Check, CheckCircle2, Clock, ImageOff, Minus, Play, Undo2, X } from 'lucide-react';
+import { ArrowLeft, ArrowLeftRight, Check, CheckCircle2, Clock, ImageOff, Minus, Play, Undo2, X } from 'lucide-react';
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { useNavigate, useOutletContext, useParams, useSearchParams } from 'react-router-dom';
 import { hora, resumoServicos } from '../../components/AgendaLista';
 import { FotoAssistido, ListasBriefing } from '../../components/Assistido';
+import { AvisoConflito } from '../../components/AvisoConflito';
 import { FotosUpload } from '../../components/FotosUpload';
 import {
   descricaoRecebimento,
@@ -17,10 +17,11 @@ import { StatusBadge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Avatar } from '../../components/ui/Avatar';
 import { api } from '../../lib/api';
+import { conflitoDeHorario, mensagemDaApi } from '../../lib/erros';
 import { formatarMoeda } from '../../lib/format';
 import { acaoDoFuncionario, horarioPassou } from '../../lib/ordens';
 import { configSegmento, resumoDados, texto } from '../../lib/segmentos';
-import type { OrdemServico, OrdemServicoItem, StatusOS } from '../../types';
+import type { OrdemServico, OrdemServicoItem, Servico, StatusOS } from '../../types';
 import type { EmpresaOutletContext } from './EmpresaLayout';
 
 type Termos = EmpresaOutletContext['termos'];
@@ -57,8 +58,8 @@ export function OrdemServicoDetailPage() {
   });
 
   const mudarStatus = useMutation({
-    mutationFn: async (status: StatusOS) =>
-      api.patch(`/empresas/${empresaId}/ordens-servico/${ordemServicoId}/status`, { status }),
+    mutationFn: async (mudanca: { status: StatusOS; permitirConflito?: boolean }) =>
+      api.patch(`/empresas/${empresaId}/ordens-servico/${ordemServicoId}/status`, mudanca),
     onSuccess: () => {
       setConfirmandoCancelar(false);
       queryClient.invalidateQueries({ queryKey: ['ordem-servico', ordemServicoId] });
@@ -122,13 +123,13 @@ export function OrdemServicoDetailPage() {
 
         <div className="flex flex-wrap gap-2 empty:hidden">
           {papel === 'ADMIN' && os.status === 'AGENDADO' && (
-            <Button variant="secondary" loading={mudarStatus.isPending} onClick={() => mudarStatus.mutate('EXECUTANDO')}>
+            <Button variant="secondary" loading={mudarStatus.isPending} onClick={() => mudarStatus.mutate({ status: 'EXECUTANDO' })}>
               <Play size={14} />
               Marcar em andamento
             </Button>
           )}
           {acao === 'iniciar' && (
-            <Button tamanho="lg" className="w-full sm:w-auto" loading={mudarStatus.isPending} onClick={() => mudarStatus.mutate('EXECUTANDO')}>
+            <Button tamanho="lg" className="w-full sm:w-auto" loading={mudarStatus.isPending} onClick={() => mudarStatus.mutate({ status: 'EXECUTANDO' })}>
               <Play size={16} fill="currentColor" />
               Iniciar {texto.min(termos.ordem)}
             </Button>
@@ -140,9 +141,9 @@ export function OrdemServicoDetailPage() {
         os={os}
         papel={papel}
         termos={termos}
-        enviando={mudarStatus.isPending ? mudarStatus.variables : null}
-        erro={mudarStatus.isError ? mensagemDeErro(mudarStatus.error) : null}
-        onResponder={(status) => mudarStatus.mutate(status)}
+        enviando={mudarStatus.isPending ? mudarStatus.variables.status : null}
+        erro={mudarStatus.isError && !confirmandoCancelar ? mudarStatus.error : null}
+        onResponder={(status, permitirConflito) => mudarStatus.mutate({ status, permitirConflito })}
       />
 
       {acao === 'ja-concluido' && !modoConcluido && (
@@ -155,7 +156,7 @@ export function OrdemServicoDetailPage() {
               <CheckCircle2 size={15} />
               {termos.ordem.singular} já {texto.concluido(termos.ordem)}
             </Button>
-            <Button variant="secondary" loading={mudarStatus.isPending} onClick={() => mudarStatus.mutate('EXECUTANDO')}>
+            <Button variant="secondary" loading={mudarStatus.isPending} onClick={() => mudarStatus.mutate({ status: 'EXECUTANDO' })}>
               <Play size={14} />
               Iniciar agora
             </Button>
@@ -187,15 +188,29 @@ export function OrdemServicoDetailPage() {
               {confirmandoCancelar ? (
                 <>
                   <span className="text-sm text-text-muted">Cancelar {texto.esse(termos.ordem)}?</span>
-                  <Button variant="ghost" onClick={() => setConfirmandoCancelar(false)}>
+                  <Button
+                    variant="ghost"
+                    onClick={() => {
+                      setConfirmandoCancelar(false);
+                      mudarStatus.reset();
+                    }}
+                  >
                     Não
                   </Button>
-                  <Button variant="danger" loading={mudarStatus.isPending} onClick={() => mudarStatus.mutate('CANCELADO')}>
+                  <Button variant="danger" loading={mudarStatus.isPending} onClick={() => mudarStatus.mutate({ status: 'CANCELADO' })}>
                     Sim, cancelar
                   </Button>
+                  {mudarStatus.isError && (
+                    <p role="alert" className="basis-full text-right text-sm text-danger">
+                      {mensagemDaApi(mudarStatus.error, 'Não foi possível cancelar. Tente de novo.')}
+                    </p>
+                  )}
                 </>
               ) : (
-                <Button variant="ghost" className="text-text-subtle hover:text-danger" onClick={() => setConfirmandoCancelar(true)}>
+                <Button variant="ghost" className="text-text-subtle hover:text-danger" onClick={() => {
+                  mudarStatus.reset();
+                  setConfirmandoCancelar(true);
+                }}>
                   Cancelar {texto.min(termos.ordem)}
                 </Button>
               )}
@@ -249,11 +264,116 @@ export function OrdemServicoDetailPage() {
   );
 }
 
-function mensagemDeErro(erro: unknown) {
-  const msg = isAxiosError(erro) ? erro.response?.data?.message : null;
-  if (Array.isArray(msg)) return msg[0];
-  if (typeof msg === 'string') return msg;
-  return 'Não foi possível salvar. Tente de novo.';
+// Admin passa o serviço para outro passeador que também faz esse serviço
+function TrocarExecutor({
+  item,
+  empresaId,
+  ordemServicoId,
+  termos,
+  onAtualizado,
+}: {
+  item: OrdemServicoItem;
+  empresaId: string;
+  ordemServicoId: string;
+  termos: Termos;
+  onAtualizado: () => void;
+}) {
+  const [aberto, setAberto] = useState(false);
+  const [escolhido, setEscolhido] = useState('');
+
+  // Mesma busca que o menu do admin já faz (inclui serviços desativados)
+  const { data: servicos } = useQuery({
+    queryKey: ['servicos', empresaId, 'pendencias'],
+    queryFn: async () =>
+      (await api.get<Servico[]>(`/empresas/${empresaId}/servicos`, { params: { incluirInativos: 'true' } })).data,
+    enabled: aberto,
+  });
+  const opcoes = servicos
+    ?.find((s) => s.id === item.servicoId)
+    ?.executores.filter((e) => e.vinculoExecutorId !== item.vinculoExecutorId);
+
+  const trocar = useMutation({
+    mutationFn: async (permitirConflito: boolean) =>
+      api.patch(`/empresas/${empresaId}/ordens-servico/${ordemServicoId}/itens/${item.id}/executor`, {
+        vinculoExecutorId: escolhido,
+        permitirConflito: permitirConflito || undefined,
+      }),
+    onSuccess: () => {
+      setAberto(false);
+      setEscolhido('');
+      onAtualizado();
+    },
+  });
+  const conflito = conflitoDeHorario(trocar.error);
+
+  if (!aberto) {
+    return (
+      <Button variant="ghost" tamanho="sm" onClick={() => setAberto(true)}>
+        <ArrowLeftRight size={14} />
+        Trocar {texto.min(termos.executor)}
+      </Button>
+    );
+  }
+
+  return (
+    <div className="flex w-full flex-col gap-3">
+      <label htmlFor={`troca-${item.id}`} className="text-[13px] text-text-muted">
+        Quem vai fazer no lugar de {item.vinculoExecutor.user.nome.split(' ')[0]}? O valor continua o mesmo.
+      </label>
+      {opcoes && !opcoes.length ? (
+        <p className="text-[13px] text-text-muted">
+          Ninguém mais da equipe faz esse serviço. Defina quem faz em Serviços.
+        </p>
+      ) : (
+        <select
+          id={`troca-${item.id}`}
+          value={escolhido}
+          onChange={(e) => {
+            trocar.reset();
+            setEscolhido(e.target.value);
+          }}
+          className="campo"
+        >
+          <option value="">Selecione…</option>
+          {opcoes?.map((e) => (
+            <option key={e.vinculoExecutorId} value={e.vinculoExecutorId}>
+              {e.nome}
+            </option>
+          ))}
+        </select>
+      )}
+      {conflito ? (
+        <AvisoConflito
+          conflito={conflito}
+          rotulo="Trocar mesmo assim"
+          enviando={trocar.isPending}
+          onConfirmar={() => trocar.mutate(true)}
+        />
+      ) : (
+        trocar.isError && (
+          <p role="alert" className="text-sm text-danger">
+            {mensagemDaApi(trocar.error, 'Não foi possível trocar. Tente de novo.')}
+          </p>
+        )
+      )}
+      <div className="flex justify-end gap-2">
+        <Button
+          variant="ghost"
+          tamanho="sm"
+          onClick={() => {
+            setAberto(false);
+            setEscolhido('');
+            trocar.reset();
+          }}
+        >
+          Voltar
+        </Button>
+        <Button tamanho="sm" disabled={!escolhido} loading={trocar.isPending} onClick={() => trocar.mutate(false)}>
+          Trocar
+        </Button>
+      </div>
+    </div>
+  );
 }
 
 // Pedido que ainda falta alguém aceitar: o cliente pediu (falta o passeador)
@@ -271,8 +391,8 @@ function PedidoPendente({
   papel: string;
   termos: Termos;
   enviando: StatusOS | null | undefined;
-  erro: string | null;
-  onResponder: (status: StatusOS) => void;
+  erro: unknown;
+  onResponder: (status: StatusOS, permitirConflito?: boolean) => void;
 }) {
   if (os.status !== 'PENDENTE_CLIENTE' && os.status !== 'PENDENTE_EXECUTOR') return null;
 
@@ -281,6 +401,8 @@ function PedidoPendente({
   const cliente = os.vinculoCliente.user.nome.split(' ')[0];
   const devoResponder = (faltaCliente && papel === 'CLIENTE') || (!faltaCliente && papel === 'EXECUTOR');
   const fuiEuQuePedi = (faltaCliente && papel === 'EXECUTOR') || (!faltaCliente && papel === 'CLIENTE');
+
+  const conflito = conflitoDeHorario(erro);
 
   let titulo: string;
   let descricao: string;
@@ -301,10 +423,21 @@ function PedidoPendente({
       <div className="min-w-0">
         <p className="text-[15px] font-semibold text-text">{titulo}</p>
         <p className="mt-0.5 text-sm text-text-muted">{descricao}</p>
-        {erro && (
-          <p role="alert" className="mt-2 text-sm text-danger">
-            {erro}
-          </p>
+        {conflito ? (
+          <div className="mt-3">
+            <AvisoConflito
+              conflito={conflito}
+              rotulo="Aceitar mesmo assim"
+              enviando={enviando === 'AGENDADO'}
+              onConfirmar={() => onResponder('AGENDADO', true)}
+            />
+          </div>
+        ) : (
+          !!erro && (
+            <p role="alert" className="mt-2 text-sm text-danger">
+              {mensagemDaApi(erro, 'Não foi possível salvar. Tente de novo.')}
+            </p>
+          )
         )}
       </div>
       <div className="flex shrink-0 flex-wrap gap-2">
@@ -421,6 +554,10 @@ function ItemCard({
     souExecutorDoItem &&
     !item.relatorio &&
     (osStatus === 'EXECUTANDO' || (osStatus === 'AGENDADO' && modoConcluido));
+  const podeTrocar =
+    papel === 'ADMIN' &&
+    !item.relatorio &&
+    ['PENDENTE_CLIENTE', 'PENDENTE_EXECUTOR', 'AGENDADO', 'EXECUTANDO'].includes(osStatus);
 
   return (
     <section className="overflow-hidden rounded-xl border border-border bg-panel shadow-card">
@@ -462,6 +599,19 @@ function ItemCard({
               ? `${termos.ordem.singular} cancelad${termos.ordem.feminino ? 'a' : 'o'}.`
               : `Aguardando o relatório de ${item.vinculoExecutor.user.nome.split(' ')[0]}.`}
         </p>
+      )}
+
+      {podeTrocar && (
+        <div className="flex justify-end border-t border-border px-5 py-3">
+          <TrocarExecutor
+            key={item.vinculoExecutorId}
+            item={item}
+            empresaId={empresaId}
+            ordemServicoId={ordemServicoId}
+            termos={termos}
+            onAtualizado={onAtualizado}
+          />
+        </div>
       )}
     </section>
   );

@@ -12,6 +12,7 @@ import {
 import type { AxiosError } from 'axios';
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { useNavigate, useOutletContext, useSearchParams } from 'react-router-dom';
+import { AvisoConflito } from '../../components/AvisoConflito';
 import { AgendaLista, hora, resumoServicos, rotuloDia } from '../../components/AgendaLista';
 import { ListasBriefing } from '../../components/Assistido';
 import { StatusBadge } from '../../components/ui/Badge';
@@ -21,8 +22,10 @@ import { EmptyState } from '../../components/ui/EmptyState';
 import { Input } from '../../components/ui/Input';
 import { Modal } from '../../components/ui/Modal';
 import { api } from '../../lib/api';
+import { conflitoDeHorario } from '../../lib/erros';
 import { formatarMoeda } from '../../lib/format';
 import { acaoDoFuncionario, type AcaoFuncionario } from '../../lib/ordens';
+import { precoCombinado, precoDe, usePrecosCliente } from '../../lib/precos';
 import { configSegmento, texto } from '../../lib/segmentos';
 import type { Assistido, Membro, OrdemServico, Servico } from '../../types';
 import type { EmpresaOutletContext } from './EmpresaLayout';
@@ -36,12 +39,6 @@ function mensagemErro(erro: unknown) {
   return Array.isArray(message) ? message[0] : message;
 }
 
-// Preço do serviço com esse passeador: o preço próprio dele (aprovado pelo admin) ou o do catálogo
-function precoDe(servico: Servico, vinculoExecutorId: string) {
-  return Number(servico.executores.find((e) => e.vinculoExecutorId === vinculoExecutorId)?.valor ?? servico.valor);
-}
-
-// Ainda vai acontecer: confirmado, em andamento ou pedido aguardando resposta
 const ativa = (os: OrdemServico) =>
   ['PENDENTE_EXECUTOR', 'PENDENTE_CLIENTE', 'AGENDADO', 'EXECUTANDO'].includes(os.status);
 const tempo = (os: OrdemServico) => new Date(os.dataAgendada).getTime();
@@ -461,6 +458,10 @@ function NovaOsModal({
     enabled: open && !!configAssistido && !!vinculoClienteId,
   });
 
+  // Preços combinados com esse cliente, se houver
+  const { data: precos } = usePrecosCliente(empresaId, vinculoClienteId, open);
+  const temPrecoCombinado = itens.some((item) => precoCombinado(item.servicoId, precos) !== null);
+
   const cliente = clientes?.find((c) => c.id === vinculoClienteId);
   const responsavelId = cliente?.vinculoResponsavelId ?? '';
 
@@ -471,7 +472,7 @@ function NovaOsModal({
 
   const total = itens.reduce((soma, item) => {
     const servico = servicos?.find((s) => s.id === item.servicoId);
-    return soma + (servico ? precoDe(servico, item.vinculoExecutorId) : 0);
+    return soma + (servico ? precoDe(servico, item.vinculoExecutorId, precos) : 0);
   }, 0);
 
   // Sugestão de executor: o responsável pelo cliente, se ele faz esse serviço
@@ -493,13 +494,14 @@ function NovaOsModal({
   }
 
   const mutation = useMutation({
-    mutationFn: async () =>
+    mutationFn: async (permitirConflito: boolean) =>
       api.post(`/empresas/${empresaId}/ordens-servico`, {
         vinculoClienteId: souCliente ? undefined : vinculoClienteId,
         assistidoId: assistidoId || undefined,
         dataAgendada: new Date(dataAgendada).toISOString(),
         observacoes: observacoes || undefined,
         itens,
+        permitirConflito: permitirConflito || undefined,
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['ordens-servico', empresaId] });
@@ -524,8 +526,10 @@ function NovaOsModal({
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    mutation.mutate();
+    mutation.mutate(false);
   }
+
+  const conflito = souCliente ? null : conflitoDeHorario(mutation.error);
 
   return (
     <Modal
@@ -540,7 +544,12 @@ function NovaOsModal({
             : undefined
       }
     >
-      <form onSubmit={handleSubmit} className="flex flex-col gap-5">
+      {/* Mudou alguma coisa depois de um erro ou aviso de conflito: confere tudo de novo */}
+      <form
+        onSubmit={handleSubmit}
+        onChange={() => mutation.isError && mutation.reset()}
+        className="flex flex-col gap-5"
+      >
         {!souCliente && (
         <div>
           <label htmlFor="os-cliente" className="rotulo">
@@ -640,7 +649,7 @@ function NovaOsModal({
                         <option value="">Selecione…</option>
                         {servicosDisponiveis.map((s) => (
                           <option key={s.id} value={s.id}>
-                            {s.nome} · {formatarMoeda(precoDe(s, executorFixo ?? item.vinculoExecutorId))}
+                            {s.nome} · {formatarMoeda(precoDe(s, executorFixo ?? item.vinculoExecutorId, precos))}
                           </option>
                         ))}
                       </select>
@@ -660,7 +669,7 @@ function NovaOsModal({
                             <option key={ex.vinculoExecutorId} value={ex.vinculoExecutorId}>
                               {ex.nome}
                               {ex.vinculoExecutorId === responsavelId ? ' (responsável)' : ''}
-                              {ex.valor ? ` · ${formatarMoeda(ex.valor)}` : ''}
+                              {ex.valor && precoCombinado(item.servicoId, precos) === null ? ` · ${formatarMoeda(ex.valor)}` : ''}
                             </option>
                           ))}
                         </select>
@@ -694,6 +703,11 @@ function NovaOsModal({
               </span>
             </div>
           </div>
+          {temPrecoCombinado && (
+            <p className="mt-1.5 text-xs text-text-muted">
+              {souCliente ? 'Com o preço combinado com você.' : `Com o preço combinado com ${texto.esse(termos.cliente)}.`}
+            </p>
+          )}
           {souFuncionario && servicos && !servicosDisponiveis.length && (
             <p className="mt-1.5 text-xs text-danger">
               Você ainda não está habilitado em nenhum serviço. Peça ao administrador.
@@ -714,7 +728,16 @@ function NovaOsModal({
           onChange={(e) => setObservacoes(e.target.value)}
         />
 
-        {mutation.isError && (
+        {conflito && (
+          <AvisoConflito
+            conflito={conflito}
+            rotulo="Agendar mesmo assim"
+            enviando={mutation.isPending}
+            onConfirmar={() => mutation.mutate(true)}
+          />
+        )}
+
+        {mutation.isError && !conflito && (
           <p role="alert" className="text-sm text-danger">
             {mensagemErro(mutation.error) ?? 'Não foi possível agendar. Confira os dados e tente de novo.'}
           </p>

@@ -6,6 +6,7 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import { PapelVinculo, Vinculo } from '@prisma/client';
@@ -58,8 +59,11 @@ export class EmpresasController {
   @Get(':empresaId/membros')
   @UseGuards(EmpresaRoleGuard)
   @Roles(PapelVinculo.ADMIN)
-  listarMembros(@Param('empresaId') empresaId: string) {
-    return this.empresasService.listarMembros(empresaId);
+  listarMembros(
+    @Param('empresaId') empresaId: string,
+    @Query('incluirInativos') incluirInativos?: string,
+  ) {
+    return this.empresasService.listarMembros(empresaId, incluirInativos === 'true');
   }
 
   @Get(':empresaId/clientes')
