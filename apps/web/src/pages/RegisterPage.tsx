@@ -13,6 +13,7 @@ export function RegisterPage() {
   const redirect = searchParams.get('redirect') || '/';
   const [nome, setNome] = useState('');
   const [email, setEmail] = useState('');
+  const [telefone, setTelefone] = useState('');
   const [senha, setSenha] = useState('');
   const [erro, setErro] = useState('');
   const [carregando, setCarregando] = useState(false);
@@ -26,7 +27,7 @@ export function RegisterPage() {
     setErro('');
     setCarregando(true);
     try {
-      await registrar({ nome, email, senha });
+      await registrar({ nome, email, senha, telefone: telefone.trim() || undefined });
       navigate(redirect);
     } catch (err) {
       setErro(mensagemDaApi(err, 'Não foi possível criar a conta. Tente de novo.'));
@@ -74,6 +75,16 @@ export function RegisterPage() {
           required
           value={email}
           onChange={(e) => setEmail(e.target.value)}
+        />
+        <Input
+          label="Telefone (WhatsApp)"
+          name="telefone"
+          type="tel"
+          placeholder="(11) 91234-5678"
+          dica="Opcional"
+          autoComplete="tel"
+          value={telefone}
+          onChange={(e) => setTelefone(e.target.value)}
         />
         <Input
           label="Senha"

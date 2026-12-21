@@ -25,13 +25,14 @@ export function mensagemDaApi(erro: unknown, padrao: string): string {
 
 export interface ConflitoHorario {
   mensagem: string;
+  horarios: string[]; // quais das datas pedidas não dão (importa na repetição)
   // Vazio para o cliente: ele não vê os passeios dos outros
-  passeios: { ordemServicoId: string; dataAgendada: string; cliente: string; assistido: string | null }[];
+  passeios: { dataAgendada: string; cliente: string; assistido: string | null }[];
 }
 
 // O passeador já tem passeio nesse horário? Devolve null quando o erro é outro.
 export function conflitoDeHorario(erro: unknown): ConflitoHorario | null {
   if (!isAxiosError(erro) || erro.response?.data?.codigo !== 'CONFLITO_HORARIO') return null;
-  const { message, conflitos } = erro.response.data;
-  return { mensagem: message, passeios: conflitos ?? [] };
+  const { message, horarios, conflitos } = erro.response.data;
+  return { mensagem: message, horarios: horarios ?? [], passeios: conflitos ?? [] };
 }

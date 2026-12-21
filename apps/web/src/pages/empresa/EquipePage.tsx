@@ -108,6 +108,12 @@ export function EquipePage() {
                         <div className="min-w-0">
                           <p className="truncate text-sm font-medium text-text">{membro.user.nome}</p>
                           <p className="truncate text-[13px] text-text-muted">{membro.user.email}</p>
+                          {membro.papel === 'CLIENTE' && (
+                            <p className="truncate text-[13px] text-text-subtle">
+                              {[membro.user.telefone, membro.user.endereco].filter(Boolean).join(' · ') ||
+                                'Sem telefone e endereço'}
+                            </p>
+                          )}
                         </div>
                       </div>
 

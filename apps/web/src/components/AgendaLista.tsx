@@ -1,6 +1,6 @@
-import { Check, ChevronRight, X } from 'lucide-react';
+import { Check, ChevronRight, Repeat, X } from 'lucide-react';
 import { Fragment, type ReactNode } from 'react';
-import { formatarMoeda } from '../lib/format';
+import { formatarDiaHora, formatarMoeda, juntarNomes } from '../lib/format';
 import type { OrdemServico } from '../types';
 import { StatusBadge } from './ui/Badge';
 
@@ -34,7 +34,7 @@ export function ehHoje(iso: string) {
 // "Mel · Passeio de 30 minutos" (o nome do pet vem antes, quando tem)
 export function resumoServicos(os: OrdemServico) {
   const servicos = os.itens.map((i) => i.servico.nome).join(', ');
-  return os.assistido ? `${os.assistido.nome} · ${servicos}` : servicos;
+  return os.assistidos.length ? `${juntarNomes(os.assistidos.map((a) => a.nome))} · ${servicos}` : servicos;
 }
 
 function nomesExecutores(os: OrdemServico) {
@@ -210,7 +210,11 @@ function Linha({
 }) {
   const andamento = os.status === 'EXECUTANDO';
   const apagado = os.status === 'CANCELADO' || os.status === 'RECUSADO';
-  const detalhes = [mostrarCliente && os.vinculoCliente.user.nome, mostrarExecutor && nomesExecutores(os)]
+  const detalhes = [
+    os.novaData && `nova data: ${formatarDiaHora(os.novaData)}`,
+    mostrarCliente && os.vinculoCliente.user.nome,
+    mostrarExecutor && nomesExecutores(os),
+  ]
     .filter(Boolean)
     .join(' · ');
 
@@ -243,6 +247,9 @@ function Linha({
           <span className={`block truncate text-sm font-medium ${apagado ? 'text-text-muted line-through' : 'text-text'}`}>
             <span className="mr-1.5 font-semibold sm:hidden">{hora(os.dataAgendada)}</span>
             {resumoServicos(os)}
+            {os.serieId && (
+              <Repeat size={12} className="ml-1.5 inline-block text-text-subtle" aria-label="Se repete" />
+            )}
           </span>
           {detalhes && <span className="block truncate text-[13px] text-text-muted">{detalhes}</span>}
         </span>
@@ -255,7 +262,7 @@ function Linha({
           <span className="hidden sm:block" />
         )}
 
-        <span className="flex items-center justify-end gap-2 sm:w-[140px]">
+        <span className="flex items-center justify-end gap-2 sm:w-[190px]">
           <StatusBadge status={os.status} />
           <ChevronRight
             size={16}

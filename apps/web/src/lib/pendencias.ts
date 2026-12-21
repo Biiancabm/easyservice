@@ -1,14 +1,14 @@
 import { useQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { api } from './api';
+import { esperaMinhaResposta, primeirosDaRepeticao } from './ordens';
 import type { OrdemServico, PapelVinculo, Servico } from '../types';
 
 const UM_MINUTO = 60_000;
 
 // O que está esperando uma resposta desta pessoa, para mostrar um número no menu.
 // Enquanto não há notificações, a lista se atualiza sozinha a cada minuto com o app aberto.
-// - Passeador: pedidos de passeio dos clientes para aceitar ou recusar
-// - Cliente: passeios que o passeador agendou e falta aceitar
+// - Passeador e cliente: pedidos e novas datas do outro lado (uma repetição conta como um)
 // - Admin: serviços novos e preços pedidos pelos passeadores para aprovar
 export function usePendencias(empresaId: string | undefined, papel: PapelVinculo | undefined) {
   const { data: ordens } = useQuery({
@@ -27,12 +27,7 @@ export function usePendencias(empresaId: string | undefined, papel: PapelVinculo
     refetchInterval: UM_MINUTO,
   });
 
-  const passeios =
-    papel === 'EXECUTOR'
-      ? (ordens ?? []).filter((o) => o.status === 'PENDENTE_EXECUTOR').length
-      : papel === 'CLIENTE'
-        ? (ordens ?? []).filter((o) => o.status === 'PENDENTE_CLIENTE').length
-        : 0;
+  const passeios = primeirosDaRepeticao((ordens ?? []).filter((o) => esperaMinhaResposta(o, papel))).length;
 
   const aprovacoes =
     papel === 'ADMIN'

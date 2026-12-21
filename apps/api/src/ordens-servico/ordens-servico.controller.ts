@@ -8,6 +8,7 @@ import { EmpresaRoleGuard } from '../common/guards/empresa-role.guard';
 import { CreateOrdemServicoDto } from './dto/create-ordem-servico.dto';
 import { CreateRelatorioDto } from './dto/create-relatorio.dto';
 import { RegistrarPagamentoDto } from './dto/registrar-pagamento.dto';
+import { RemarcarDto, ResponderRemarcacaoDto } from './dto/remarcar.dto';
 import { TrocarExecutorDto } from './dto/trocar-executor.dto';
 import { UpdateStatusOrdemServicoDto } from './dto/update-status-ordem-servico.dto';
 import { OrdensServicoService } from './ordens-servico.service';
@@ -58,6 +59,27 @@ export class OrdensServicoController {
       vinculo,
       dto,
     );
+  }
+
+  // Admin muda na hora; cliente e passeador propõem e o outro lado aceita
+  @Patch(':ordemServicoId/data')
+  remarcar(
+    @Param('empresaId') empresaId: string,
+    @Param('ordemServicoId') ordemServicoId: string,
+    @CurrentVinculo() vinculo: Vinculo,
+    @Body() dto: RemarcarDto,
+  ) {
+    return this.ordensServicoService.remarcar(empresaId, ordemServicoId, vinculo, dto);
+  }
+
+  @Patch(':ordemServicoId/data/resposta')
+  responderRemarcacao(
+    @Param('empresaId') empresaId: string,
+    @Param('ordemServicoId') ordemServicoId: string,
+    @CurrentVinculo() vinculo: Vinculo,
+    @Body() dto: ResponderRemarcacaoDto,
+  ) {
+    return this.ordensServicoService.responderRemarcacao(empresaId, ordemServicoId, vinculo, dto);
   }
 
   // Financeiro: só o administrador marca o valor como recebido

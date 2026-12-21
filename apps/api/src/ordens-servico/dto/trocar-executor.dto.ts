@@ -6,6 +6,11 @@ export class TrocarExecutorDto {
   @IsNotEmpty()
   vinculoExecutorId: string;
 
+  // Passeio que se repete: troca também nos próximos
+  @IsOptional()
+  @IsBoolean()
+  serie?: boolean;
+
   // Confirma a troca mesmo com outro passeio no mesmo horário
   @IsOptional()
   @IsBoolean()

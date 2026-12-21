@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, ArrowLeftRight, Check, CheckCircle2, Clock, ImageOff, Minus, Play, Undo2, X } from 'lucide-react';
+import { ArrowLeft, ArrowLeftRight, CalendarClock, Check, CheckCircle2, Clock, ImageOff, Minus, Play, Repeat, Undo2, X } from 'lucide-react';
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { useNavigate, useOutletContext, useParams, useSearchParams } from 'react-router-dom';
 import { hora, resumoServicos } from '../../components/AgendaLista';
 import { FotoAssistido, ListasBriefing } from '../../components/Assistido';
 import { AvisoConflito } from '../../components/AvisoConflito';
+import { ContatoCliente } from '../../components/ContatoCliente';
 import { FotosUpload } from '../../components/FotosUpload';
 import {
   descricaoRecebimento,
@@ -13,24 +14,19 @@ import {
   SituacaoBadge,
   useDesfazerRecebimento,
 } from '../../components/Recebimento';
+import { FormRemarcar, podeRemarcar, PropostaDeData } from '../../components/Remarcar';
 import { StatusBadge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Avatar } from '../../components/ui/Avatar';
 import { api } from '../../lib/api';
 import { conflitoDeHorario, mensagemDaApi } from '../../lib/erros';
-import { formatarMoeda } from '../../lib/format';
+import { formatarMoeda, linksTelefone, paraDatetimeLocal } from '../../lib/format';
 import { acaoDoFuncionario, horarioPassou } from '../../lib/ordens';
 import { configSegmento, resumoDados, texto } from '../../lib/segmentos';
-import type { OrdemServico, OrdemServicoItem, Servico, StatusOS } from '../../types';
+import type { OrdemServico, OrdemServicoDetalhe, OrdemServicoItem, Servico, StatusOS } from '../../types';
 import type { EmpresaOutletContext } from './EmpresaLayout';
 
 type Termos = EmpresaOutletContext['termos'];
-
-function paraDatetimeLocal(iso: string) {
-  const d = new Date(iso);
-  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
-  return d.toISOString().slice(0, 16);
-}
 
 function duracaoMinutos(inicio: string, fim: string) {
   return Math.round((new Date(fim).getTime() - new Date(inicio).getTime()) / 60000);
@@ -40,8 +36,14 @@ function dataLonga(iso: string) {
   return new Intl.DateTimeFormat('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date(iso));
 }
 
+interface MudancaDeStatus {
+  status: StatusOS;
+  permitirConflito?: boolean;
+  serie?: boolean; // vale também para os próximos da repetição
+}
+
 export function OrdemServicoDetailPage() {
-  const { empresaId, papel, vinculoId, termos, segmento } = useOutletContext<EmpresaOutletContext>();
+  const { empresaId, empresa, papel, vinculoId, termos, segmento } = useOutletContext<EmpresaOutletContext>();
   const configAssistido = configSegmento(segmento).assistido;
   const { ordemServicoId } = useParams<{ ordemServicoId: string }>();
   const navigate = useNavigate();
@@ -50,15 +52,17 @@ export function OrdemServicoDetailPage() {
   const concluidoNaUrl = searchParams.get('concluido') === '1';
   const [jaConcluidoClicado, setJaConcluidoClicado] = useState(false);
   const [confirmandoCancelar, setConfirmandoCancelar] = useState(false);
+  const [cancelarSeguintes, setCancelarSeguintes] = useState(false);
+  const [remarcando, setRemarcando] = useState(false);
 
   const { data: os, isLoading } = useQuery({
     queryKey: ['ordem-servico', ordemServicoId],
     queryFn: async () =>
-      (await api.get<OrdemServico>(`/empresas/${empresaId}/ordens-servico/${ordemServicoId}`)).data,
+      (await api.get<OrdemServicoDetalhe>(`/empresas/${empresaId}/ordens-servico/${ordemServicoId}`)).data,
   });
 
   const mudarStatus = useMutation({
-    mutationFn: async (mudanca: { status: StatusOS; permitirConflito?: boolean }) =>
+    mutationFn: async (mudanca: MudancaDeStatus) =>
       api.patch(`/empresas/${empresaId}/ordens-servico/${ordemServicoId}/status`, mudanca),
     onSuccess: () => {
       setConfirmandoCancelar(false);
@@ -80,10 +84,18 @@ export function OrdemServicoDetailPage() {
   const acao = papel === 'EXECUTOR' ? acaoDoFuncionario(os, vinculoId) : null;
   // "Já concluído" vem da lista (?concluido=1) ou do botão aqui na página
   const modoConcluido = os.status === 'AGENDADO' && horarioPassou(os) && (concluidoNaUrl || jaConcluidoClicado);
+  // O passeador não cancela só um passeio confirmado, mas pode parar a repetição.
+  // Se o horário já passou, ele para por um dos próximos: esse ele pode ter feito.
+  const paraRepeticao = papel === 'EXECUTOR' && os.status === 'AGENDADO' && temProximos(os) && !horarioPassou(os);
   const podeCancelar =
+    paraRepeticao ||
     (papel === 'ADMIN' && ['AGENDADO', 'EXECUTANDO', 'PENDENTE_CLIENTE', 'PENDENTE_EXECUTOR'].includes(os.status)) ||
     (papel === 'EXECUTOR' && os.status === 'EXECUTANDO') ||
     (papel === 'CLIENTE' && os.status === 'AGENDADO');
+  // Perto do horário, o cliente não cancela sozinho: precisa falar com a empresa
+  const prazo = empresa.prazoCancelamentoHoras;
+  const foraDoPrazo =
+    papel === 'CLIENTE' && podeCancelar && prazo > 0 && new Date(os.dataAgendada).getTime() - Date.now() < prazo * 3_600_000;
   const feitos = os.itens.filter((i) => i.relatorio).length;
 
   const invalidar = () => {
@@ -113,6 +125,12 @@ export function OrdemServicoDetailPage() {
               {hora(os.dataAgendada)}
             </span>
             <StatusBadge status={os.status} />
+            {os.serieId && (
+              <span className="inline-flex items-center gap-1 text-[13px]">
+                <Repeat size={13} />
+                {textoRepeticao(os)}
+              </span>
+            )}
             {os.itens.length > 1 && (
               <span className="num text-[13px] text-text-muted">
                 {feitos} de {os.itens.length} relatórios
@@ -138,13 +156,16 @@ export function OrdemServicoDetailPage() {
       </header>
 
       <PedidoPendente
+        key={os.status}
         os={os}
         papel={papel}
         termos={termos}
         enviando={mudarStatus.isPending ? mudarStatus.variables.status : null}
         erro={mudarStatus.isError && !confirmandoCancelar ? mudarStatus.error : null}
-        onResponder={(status, permitirConflito) => mudarStatus.mutate({ status, permitirConflito })}
+        onResponder={(mudanca) => mudarStatus.mutate(mudanca)}
       />
+
+      <PropostaDeData os={os} papel={papel} empresaId={empresaId} onAtualizado={invalidar} />
 
       {acao === 'ja-concluido' && !modoConcluido && (
         <div className="flex flex-col gap-4 rounded-xl border border-border bg-panel p-4 shadow-card sm:flex-row sm:items-center sm:justify-between">
@@ -171,23 +192,67 @@ export function OrdemServicoDetailPage() {
             <ItemCard
               key={item.id}
               item={item}
-              osStatus={os.status}
+              os={os}
               empresaId={empresaId}
-              ordemServicoId={os.id}
               papel={papel}
               termos={termos}
               souExecutorDoItem={item.vinculoExecutorId === vinculoId}
               modoConcluido={modoConcluido}
-              dataAgendada={os.dataAgendada}
               onAtualizado={invalidar}
             />
           ))}
 
-          {podeCancelar && (
-            <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
-              {confirmandoCancelar ? (
+          {foraDoPrazo && (
+            <p className="pt-2 text-right text-[13px] text-text-muted">
+              Dá para cancelar pelo app até {prazo} {prazo === 1 ? 'hora' : 'horas'} antes. Para cancelar agora, fale com a
+              empresa
+              {empresa.telefone && (
                 <>
-                  <span className="text-sm text-text-muted">Cancelar {texto.esse(termos.ordem)}?</span>
+                  :{' '}
+                  <a href={linksTelefone(empresa.telefone).ligar} className="font-medium text-primary-text underline-offset-4 hover:underline">
+                    {empresa.telefone}
+                  </a>
+                </>
+              )}
+              .
+            </p>
+          )}
+          {remarcando && podeRemarcar(os) && (
+            <FormRemarcar
+              os={os}
+              papel={papel}
+              empresaId={empresaId}
+              onAtualizado={invalidar}
+              onFechar={() => setRemarcando(false)}
+            />
+          )}
+          {((podeCancelar && !foraDoPrazo) || (podeRemarcar(os) && !remarcando)) && (
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+              {podeRemarcar(os) && !remarcando && !confirmandoCancelar && (
+                <Button variant="secondary" onClick={() => setRemarcando(true)}>
+                  <CalendarClock size={15} />
+                  Mudar dia ou horário
+                </Button>
+              )}
+              {!podeCancelar || foraDoPrazo ? null : confirmandoCancelar ? (
+                <>
+                  {temProximos(os) && !paraRepeticao && (
+                    <label className="flex basis-full cursor-pointer items-center justify-end gap-2.5 text-sm text-text">
+                      <input
+                        type="checkbox"
+                        checked={cancelarSeguintes}
+                        onChange={(e) => {
+                          mudarStatus.reset();
+                          setCancelarSeguintes(e.target.checked);
+                        }}
+                        className="h-4 w-4 rounded"
+                      />
+                      Cancelar também {osProximos(os)}{os.semFimACadaSemanas !== null && ' e parar de repetir'}
+                    </label>
+                  )}
+                  <span className="text-sm text-text-muted">
+                    Cancelar {texto.esse(termos.ordem)}{paraRepeticao && ` e ${osProximos(os)}`}?
+                  </span>
                   <Button
                     variant="ghost"
                     onClick={() => {
@@ -197,8 +262,8 @@ export function OrdemServicoDetailPage() {
                   >
                     Não
                   </Button>
-                  <Button variant="danger" loading={mudarStatus.isPending} onClick={() => mudarStatus.mutate({ status: 'CANCELADO' })}>
-                    Sim, cancelar
+                  <Button variant="danger" loading={mudarStatus.isPending} onClick={() => mudarStatus.mutate({ status: 'CANCELADO', serie: paraRepeticao || (temProximos(os) && cancelarSeguintes) || undefined })}>
+                    {paraRepeticao ? 'Sim, parar' : 'Sim, cancelar'}
                   </Button>
                   {mudarStatus.isError && (
                     <p role="alert" className="basis-full text-right text-sm text-danger">
@@ -211,7 +276,7 @@ export function OrdemServicoDetailPage() {
                   mudarStatus.reset();
                   setConfirmandoCancelar(true);
                 }}>
-                  Cancelar {texto.min(termos.ordem)}
+                  {paraRepeticao ? 'Parar repetição' : `Cancelar ${texto.min(termos.ordem)}`}
                 </Button>
               )}
             </div>
@@ -220,27 +285,29 @@ export function OrdemServicoDetailPage() {
 
         {/* Detalhes e briefing: no celular aparecem antes dos itens */}
         <aside className="order-first flex flex-col gap-4 lg:order-none">
-          {os.assistido && configAssistido && (
-            <section className="overflow-hidden rounded-xl border border-border bg-panel shadow-card">
+          {os.contato && <ContatoCliente contato={os.contato} nome={os.vinculoCliente.user.nome} />}
+
+          {configAssistido && os.assistidos.map((assistido) => (
+            <section key={assistido.id} className="overflow-hidden rounded-xl border border-border bg-panel shadow-card">
               <div className="flex items-center gap-3 border-b border-border px-4 py-3.5">
-                <FotoAssistido assistido={os.assistido} config={configAssistido} tamanho={44} />
+                <FotoAssistido assistido={assistido} config={configAssistido} tamanho={44} />
                 <div className="min-w-0">
-                  <p className="truncate text-base font-semibold text-text">{os.assistido.nome}</p>
-                  {resumoDados(os.assistido.dados, configAssistido) && (
+                  <p className="truncate text-base font-semibold text-text">{assistido.nome}</p>
+                  {resumoDados(assistido.dados, configAssistido) && (
                     <p className="text-[13px] leading-snug text-text-muted">
-                      {resumoDados(os.assistido.dados, configAssistido)}
+                      {resumoDados(assistido.dados, configAssistido)}
                     </p>
                   )}
                 </div>
               </div>
               <div className="px-4 py-4">
-                <ListasBriefing assistido={os.assistido} compacto />
-                {!os.assistido.informacoes.length && !os.assistido.lembretes.length && (
+                <ListasBriefing assistido={assistido} compacto />
+                {!assistido.informacoes.length && !assistido.lembretes.length && (
                   <p className="text-[13px] text-text-subtle">Sem briefing cadastrado.</p>
                 )}
               </div>
             </section>
-          )}
+          ))}
 
           <section className="rounded-xl border border-border bg-panel shadow-card">
             <dl className="divide-y divide-border text-sm">
@@ -268,18 +335,19 @@ export function OrdemServicoDetailPage() {
 function TrocarExecutor({
   item,
   empresaId,
-  ordemServicoId,
+  os,
   termos,
   onAtualizado,
 }: {
   item: OrdemServicoItem;
   empresaId: string;
-  ordemServicoId: string;
+  os: OrdemServicoDetalhe;
   termos: Termos;
   onAtualizado: () => void;
 }) {
   const [aberto, setAberto] = useState(false);
   const [escolhido, setEscolhido] = useState('');
+  const [tambemProximos, setTambemProximos] = useState(false);
 
   // Mesma busca que o menu do admin já faz (inclui serviços desativados)
   const { data: servicos } = useQuery({
@@ -294,8 +362,9 @@ function TrocarExecutor({
 
   const trocar = useMutation({
     mutationFn: async (permitirConflito: boolean) =>
-      api.patch(`/empresas/${empresaId}/ordens-servico/${ordemServicoId}/itens/${item.id}/executor`, {
+      api.patch(`/empresas/${empresaId}/ordens-servico/${os.id}/itens/${item.id}/executor`, {
         vinculoExecutorId: escolhido,
+        serie: (temProximos(os) && tambemProximos) || undefined,
         permitirConflito: permitirConflito || undefined,
       }),
     onSuccess: () => {
@@ -342,6 +411,20 @@ function TrocarExecutor({
           ))}
         </select>
       )}
+      {temProximos(os) && !!opcoes?.length && (
+        <label className="flex cursor-pointer items-center gap-2.5 text-sm text-text">
+          <input
+            type="checkbox"
+            checked={tambemProximos}
+            onChange={(e) => {
+              trocar.reset();
+              setTambemProximos(e.target.checked);
+            }}
+            className="h-4 w-4 rounded"
+          />
+          Trocar também em {osProximos(os)}
+        </label>
+      )}
       {conflito ? (
         <AvisoConflito
           conflito={conflito}
@@ -387,13 +470,15 @@ function PedidoPendente({
   erro,
   onResponder,
 }: {
-  os: OrdemServico;
+  os: OrdemServicoDetalhe;
   papel: string;
   termos: Termos;
   enviando: StatusOS | null | undefined;
   erro: unknown;
-  onResponder: (status: StatusOS, permitirConflito?: boolean) => void;
+  onResponder: (mudanca: MudancaDeStatus) => void;
 }) {
+  // Repetição: por padrão, uma resposta só vale para todos
+  const [todos, setTodos] = useState(true);
   if (os.status !== 'PENDENTE_CLIENTE' && os.status !== 'PENDENTE_EXECUTOR') return null;
 
   const faltaCliente = os.status === 'PENDENTE_CLIENTE';
@@ -403,6 +488,8 @@ function PedidoPendente({
   const fuiEuQuePedi = (faltaCliente && papel === 'EXECUTOR') || (!faltaCliente && papel === 'CLIENTE');
 
   const conflito = conflitoDeHorario(erro);
+  const responder = (status: StatusOS, permitirConflito?: boolean) =>
+    onResponder({ status, permitirConflito, serie: (temProximos(os) && todos) || undefined });
 
   let titulo: string;
   let descricao: string;
@@ -423,13 +510,19 @@ function PedidoPendente({
       <div className="min-w-0">
         <p className="text-[15px] font-semibold text-text">{titulo}</p>
         <p className="mt-0.5 text-sm text-text-muted">{descricao}</p>
+        {temProximos(os) && (devoResponder || fuiEuQuePedi) && (
+          <label className="mt-3 flex cursor-pointer items-center gap-2.5 text-sm text-text">
+            <input type="checkbox" checked={todos} onChange={(e) => setTodos(e.target.checked)} className="h-4 w-4 rounded" />
+            {fuiEuQuePedi ? 'Valer também para' : 'Responder também'} {osProximos(os)}
+          </label>
+        )}
         {conflito ? (
           <div className="mt-3">
             <AvisoConflito
               conflito={conflito}
               rotulo="Aceitar mesmo assim"
               enviando={enviando === 'AGENDADO'}
-              onConfirmar={() => onResponder('AGENDADO', true)}
+              onConfirmar={() => responder('AGENDADO', true)}
             />
           </div>
         ) : (
@@ -443,11 +536,11 @@ function PedidoPendente({
       <div className="flex shrink-0 flex-wrap gap-2">
         {devoResponder && (
           <>
-            <Button variant="secondary" loading={enviando === 'RECUSADO'} onClick={() => onResponder('RECUSADO')}>
+            <Button variant="secondary" loading={enviando === 'RECUSADO'} onClick={() => responder('RECUSADO')}>
               <X size={15} />
               Recusar
             </Button>
-            <Button loading={enviando === 'AGENDADO'} onClick={() => onResponder('AGENDADO')}>
+            <Button loading={enviando === 'AGENDADO'} onClick={() => responder('AGENDADO')}>
               <Check size={15} strokeWidth={2.5} />
               Aceitar
             </Button>
@@ -458,7 +551,7 @@ function PedidoPendente({
             variant="ghost"
             className="text-text-subtle hover:text-danger"
             loading={enviando === 'CANCELADO'}
-            onClick={() => onResponder('CANCELADO')}
+            onClick={() => responder('CANCELADO')}
           >
             {faltaCliente ? 'Cancelar agendamento' : 'Desistir do pedido'}
           </Button>
@@ -516,6 +609,22 @@ function Pagamento({ os, empresaId }: { os: OrdemServico; empresaId: string }) {
   );
 }
 
+// Dá para responder, cancelar ou trocar também os próximos dessa repetição?
+const temProximos = (os: OrdemServicoDetalhe) => os.seguintes > 0 || os.semFimACadaSemanas !== null;
+
+// "os 11 próximos dessa repetição"
+function osProximos({ seguintes, semFimACadaSemanas }: OrdemServicoDetalhe) {
+  if (semFimACadaSemanas !== null) return 'todos os próximos dessa repetição';
+  return seguintes === 1 ? 'o próximo dessa repetição' : `os ${seguintes} próximos dessa repetição`;
+}
+
+function textoRepeticao({ seguintes, semFimACadaSemanas }: OrdemServicoDetalhe) {
+  if (semFimACadaSemanas !== null) {
+    return `${semFimACadaSemanas === 1 ? 'Toda semana' : 'A cada 15 dias'}, sem data para acabar`;
+  }
+  return seguintes ? `Se repete, mais ${seguintes} depois` : 'Parte de uma repetição';
+}
+
 function Linha({ rotulo, children }: { rotulo: string; children: ReactNode }) {
   return (
     <div className="flex items-start justify-between gap-4 px-4 py-3">
@@ -527,37 +636,34 @@ function Linha({ rotulo, children }: { rotulo: string; children: ReactNode }) {
 
 function ItemCard({
   item,
-  osStatus,
+  os,
   empresaId,
-  ordemServicoId,
   papel,
   termos,
   souExecutorDoItem,
   modoConcluido,
-  dataAgendada,
   onAtualizado,
 }: {
   termos: Termos;
   item: OrdemServicoItem;
-  osStatus: StatusOS;
+  os: OrdemServicoDetalhe;
   empresaId: string;
-  ordemServicoId: string;
   papel: string;
   souExecutorDoItem: boolean;
   // Funcionário clicou em "já concluído" (horário passou e ele não iniciou)
   modoConcluido: boolean;
-  dataAgendada: string;
   onAtualizado: () => void;
 }) {
+  const quantidadePets = os.assistidos.length;
   const podePreencher =
     papel === 'EXECUTOR' &&
     souExecutorDoItem &&
     !item.relatorio &&
-    (osStatus === 'EXECUTANDO' || (osStatus === 'AGENDADO' && modoConcluido));
+    (os.status === 'EXECUTANDO' || (os.status === 'AGENDADO' && modoConcluido));
   const podeTrocar =
     papel === 'ADMIN' &&
     !item.relatorio &&
-    ['PENDENTE_CLIENTE', 'PENDENTE_EXECUTOR', 'AGENDADO', 'EXECUTANDO'].includes(osStatus);
+    ['PENDENTE_CLIENTE', 'PENDENTE_EXECUTOR', 'AGENDADO', 'EXECUTANDO'].includes(os.status);
 
   return (
     <section className="overflow-hidden rounded-xl border border-border bg-panel shadow-card">
@@ -576,7 +682,14 @@ function ItemCard({
               Relatório enviado
             </span>
           )}
-          <p className="num font-medium text-text">{formatarMoeda(item.valor)}</p>
+          <div className="num text-right">
+            <p className="font-medium text-text">{formatarMoeda(item.valor)}</p>
+            {quantidadePets > 1 && (
+              <p className="text-xs text-text-muted">
+                {quantidadePets} × {formatarMoeda(Number(item.valor) / quantidadePets)}
+              </p>
+            )}
+          </div>
         </div>
       </div>
 
@@ -587,15 +700,15 @@ function ItemCard({
           item={item}
           empresaId={empresaId}
           termos={termos}
-          ordemServicoId={ordemServicoId}
-          inicioSugerido={osStatus === 'AGENDADO' ? dataAgendada : undefined}
+          ordemServicoId={os.id}
+          inicioSugerido={os.status === 'AGENDADO' ? os.dataAgendada : undefined}
           onSalvo={onAtualizado}
         />
       ) : (
         <p className="border-t border-border bg-surface/50 px-5 py-3.5 text-[13px] text-text-muted">
-          {osStatus === 'AGENDADO'
+          {os.status === 'AGENDADO'
             ? `O relatório fica disponível quando ${texto.o(termos.ordem)} começar.`
-            : osStatus === 'CANCELADO'
+            : os.status === 'CANCELADO'
               ? `${termos.ordem.singular} cancelad${termos.ordem.feminino ? 'a' : 'o'}.`
               : `Aguardando o relatório de ${item.vinculoExecutor.user.nome.split(' ')[0]}.`}
         </p>
@@ -607,7 +720,7 @@ function ItemCard({
             key={item.vinculoExecutorId}
             item={item}
             empresaId={empresaId}
-            ordemServicoId={ordemServicoId}
+            os={os}
             termos={termos}
             onAtualizado={onAtualizado}
           />

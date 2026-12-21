@@ -6,7 +6,7 @@ import {
   type ReactNode,
 } from 'react';
 import { api, lerToken, limparToken, salvarToken } from './api';
-import type { Usuario } from '../types';
+import type { Conta } from '../types';
 
 interface RegisterInput {
   nome: string;
@@ -21,18 +21,22 @@ interface LoginInput {
   lembrar?: boolean;
 }
 
+type DadosPerfil = Partial<Pick<Conta, 'nome' | 'telefone' | 'endereco' | 'instrucoesAcesso'>>;
+
 interface AuthContextValue {
-  user: Usuario | null;
+  user: Conta | null;
   carregando: boolean;
   login: (input: LoginInput) => Promise<void>;
   registrar: (input: RegisterInput) => Promise<void>;
+  // Campo enviado vazio ('') é apagado
+  atualizarPerfil: (dados: DadosPerfil) => Promise<void>;
   sair: () => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<Usuario | null>(null);
+  const [user, setUser] = useState<Conta | null>(null);
   const [carregando, setCarregando] = useState(true);
 
   useEffect(() => {
@@ -42,7 +46,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return;
     }
     api
-      .get<Usuario>('/auth/me')
+      .get<Conta>('/auth/me')
       .then((res) => setUser(res.data))
       .catch(() => limparToken())
       .finally(() => setCarregando(false));
@@ -60,13 +64,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(res.data.user);
   }
 
+  async function atualizarPerfil(dados: DadosPerfil) {
+    const res = await api.patch<Conta>('/auth/me', dados);
+    setUser(res.data);
+  }
+
   function sair() {
     limparToken();
     setUser(null);
   }
 
   return (
-    <AuthContext.Provider value={{ user, carregando, login, registrar, sair }}>
+    <AuthContext.Provider value={{ user, carregando, login, registrar, atualizarPerfil, sair }}>
       {children}
     </AuthContext.Provider>
   );

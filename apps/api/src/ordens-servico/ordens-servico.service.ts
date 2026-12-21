@@ -8,16 +8,20 @@ import {
 import { PapelVinculo, Prisma, Servico, StatusOS, StatusVinculo, Vinculo } from '@prisma/client';
 import { VINCULO_SEGURO } from '../common/selects';
 import { PrismaService } from '../prisma/prisma.service';
+import { randomUUID } from 'crypto';
 import { gravarComissao } from './comissao';
+import { dataNoPeriodo, expandir, semanas, SEMANAS_NA_AGENDA } from './repeticao';
+import { RepeticoesService } from './repeticoes.service';
 import { CreateOrdemServicoDto } from './dto/create-ordem-servico.dto';
 import { CreateRelatorioDto } from './dto/create-relatorio.dto';
 import { RegistrarPagamentoDto } from './dto/registrar-pagamento.dto';
+import { RemarcarDto, ResponderRemarcacaoDto } from './dto/remarcar.dto';
 import { TrocarExecutorDto } from './dto/trocar-executor.dto';
 import { UpdateStatusOrdemServicoDto } from './dto/update-status-ordem-servico.dto';
 
 const INCLUDE_PADRAO = {
   vinculoCliente: VINCULO_SEGURO,
-  assistido: true,
+  assistidos: { orderBy: { nome: 'asc' as const } },
   itens: {
     include: {
       servico: { include: { camposRelatorio: { orderBy: { ordem: 'asc' as const } } } },
@@ -45,7 +49,20 @@ const STATUS_SEM_VALOR: StatusOS[] = [
   StatusOS.PENDENTE_EXECUTOR,
 ];
 
+// Respostas que podem valer para toda a repetição de uma vez
+const STATUS_EM_SERIE: StatusOS[] = [StatusOS.AGENDADO, StatusOS.RECUSADO, StatusOS.CANCELADO];
+
+// Ainda não começou: dá para mudar a data
+const STATUS_REMARCAVEIS: StatusOS[] = [
+  StatusOS.PENDENTE_CLIENTE,
+  StatusOS.PENDENTE_EXECUTOR,
+  StatusOS.AGENDADO,
+];
+
+const SEM_PROPOSTA = { novaData: null, novaDataPor: null };
+
 const MINUTO = 60_000;
+const HORA = 60 * MINUTO;
 const SEMANA = 7 * 24 * 60 * MINUTO;
 
 // A comissão de cada item só vai para o administrador e para o próprio passeador
@@ -65,7 +82,7 @@ interface PasseioNaAgenda {
   inicio: Date;
   minutos: number;
   vinculoClienteId: string;
-  assistidoId: string | null;
+  assistidoIds: string[];
   ignorarOrdemId?: string;
 }
 
@@ -81,7 +98,10 @@ function minutosDoExecutor(
 
 @Injectable()
 export class OrdensServicoService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly repeticoes: RepeticoesService,
+  ) {}
 
   async create(
     empresaId: string,
@@ -146,26 +166,41 @@ export class OrdensServicoService {
       [PapelVinculo.CLIENTE]: StatusOS.PENDENTE_EXECUTOR,
     }[vinculoCriador.papel];
 
-    if (dto.assistidoId) {
-      const assistido = await this.prisma.assistido.findUnique({
-        where: { id: dto.assistidoId },
-      });
-      if (
-        !assistido ||
-        !assistido.ativo ||
-        assistido.empresaId !== empresaId ||
-        assistido.vinculoClienteId !== vinculoCliente.id
-      ) {
-        throw new BadRequestException('Esse cadastro não pertence a esse cliente');
-      }
+    const assistidoIds = dto.assistidoIds ?? [];
+    const validos = await this.prisma.assistido.count({
+      where: { id: { in: assistidoIds }, ativo: true, empresaId, vinculoClienteId: vinculoCliente.id },
+    });
+    if (validos !== assistidoIds.length) {
+      throw new BadRequestException('Algum dos pets não pertence a esse cliente');
     }
 
-    if (new Date(dto.dataAgendada) < new Date()) {
+    const cicloInicial = [dto.dataAgendada, ...(dto.repeticoes ?? [])]
+      .map((d) => new Date(d))
+      .sort((a, b) => a.getTime() - b.getTime());
+    if (cicloInicial[0] < new Date()) {
       throw new BadRequestException('A data agendada não pode estar no passado');
     }
+    if (cicloInicial.some((d, i) => i > 0 && d.getTime() === cicloInicial[i - 1].getTime())) {
+      throw new BadRequestException('Há datas repetidas nesse agendamento');
+    }
 
+    // Sem data para acabar: já marca as próximas semanas e guarda de onde continuar
+    const intervaloSemanas = dto.semFimACadaSemanas;
+    let datas = cicloInicial;
+    let proximas: Date[] = [];
+    if (intervaloSemanas) {
+      const inicio = cicloInicial[0].getTime();
+      if (cicloInicial.some((d) => d.getTime() >= inicio + semanas(intervaloSemanas))) {
+        throw new BadRequestException('As datas passam do primeiro ciclo da repetição');
+      }
+      const ate = new Date(Math.max(inicio, Date.now()) + semanas(SEMANAS_NA_AGENDA));
+      ({ datas, proximas } = expandir(cicloInicial, intervaloSemanas, ate));
+    }
+
+    // O preço é por pet: dois pets no mesmo passeio valem duas vezes o serviço
+    const quantidade = Math.max(1, assistidoIds.length);
     const itensPreparados = await Promise.all(
-      dto.itens.map((item) => this.prepararItem(empresaId, vinculoCliente.id, item)),
+      dto.itens.map((item) => this.prepararItem(empresaId, vinculoCliente.id, item, quantidade)),
     );
 
     const valorTotal = itensPreparados.reduce(
@@ -173,46 +208,79 @@ export class OrdensServicoService {
       0,
     );
 
-    const inicio = new Date(dto.dataAgendada);
     const minutosPorExecutor = new Map<string, number>();
     for (const item of itensPreparados) {
       const minutos = minutosPorExecutor.get(item.vinculoExecutorId) ?? 0;
       minutosPorExecutor.set(item.vinculoExecutorId, minutos + item.duracaoMinutos);
     }
-    for (const [vinculoExecutorId, minutos] of minutosPorExecutor) {
-      await this.garantirHorarioLivre(vinculoCriador, dto.permitirConflito, {
-        vinculoExecutorId,
-        inicio,
-        minutos,
-        vinculoClienteId,
-        assistidoId: dto.assistidoId ?? null,
-      });
-    }
+    await this.garantirHorariosLivres(
+      vinculoCriador,
+      dto.permitirConflito,
+      datas.flatMap((inicio) =>
+        [...minutosPorExecutor].map(([vinculoExecutorId, minutos]) => ({
+          vinculoExecutorId,
+          inicio,
+          minutos,
+          vinculoClienteId,
+          assistidoIds,
+        })),
+      ),
+    );
 
-    const ordemServico = await this.prisma.ordemServico.create({
-      data: {
-        empresaId,
-        vinculoClienteId,
-        status: statusInicial,
-        assistidoId: dto.assistidoId,
-        dataAgendada: inicio,
-        observacoes: dto.observacoes,
-        valorTotal,
-        criadoPorId,
-        itens: {
-          create: itensPreparados.map((item) => ({
-            servicoId: item.servicoId,
-            vinculoExecutorId: item.vinculoExecutorId,
-            valor: item.valor,
-          })),
-        },
-      },
-      include: INCLUDE_PADRAO,
-    });
-    return apresentar(ordemServico, vinculoCriador);
+    // Na repetição, ou entram todos ou nenhum
+    const serieId = datas.length > 1 ? randomUUID() : null;
+    const criarRepeticao =
+      serieId && intervaloSemanas
+        ? [
+            this.prisma.repeticao.create({
+              data: {
+                id: serieId,
+                empresaId,
+                vinculoClienteId,
+                criadoPorId,
+                intervaloSemanas,
+                proximas,
+                confirmada: statusInicial === StatusOS.AGENDADO,
+                observacoes: dto.observacoes,
+                assistidos: { connect: assistidoIds.map((id) => ({ id })) },
+                itens: {
+                  create: itensPreparados.map(({ servicoId, vinculoExecutorId }) => ({ servicoId, vinculoExecutorId })),
+                },
+              },
+            }),
+          ]
+        : [];
+    const [primeira] = await this.prisma.$transaction([
+      ...datas.map((dataAgendada) =>
+        this.prisma.ordemServico.create({
+          data: {
+            empresaId,
+            vinculoClienteId,
+            status: statusInicial,
+            assistidos: { connect: assistidoIds.map((id) => ({ id })) },
+            dataAgendada,
+            serieId,
+            observacoes: dto.observacoes,
+            valorTotal,
+            criadoPorId,
+            itens: {
+              create: itensPreparados.map((item) => ({
+                servicoId: item.servicoId,
+                vinculoExecutorId: item.vinculoExecutorId,
+                valor: item.valor,
+              })),
+            },
+          },
+          include: INCLUDE_PADRAO,
+        }),
+      ),
+      ...criarRepeticao,
+    ]);
+    return { ...apresentar(primeira as OrdemCompleta, vinculoCriador), quantidade: datas.length };
   }
 
   async findAllDaEmpresa(empresaId: string, vinculo: Vinculo) {
+    await this.repeticoes.renovar(empresaId);
     const where = this.buildWhereVisibilidade(empresaId, vinculo);
     const ordens = await this.prisma.ordemServico.findMany({
       where,
@@ -223,17 +291,71 @@ export class OrdensServicoService {
   }
 
   async findOne(empresaId: string, ordemServicoId: string, vinculo: Vinculo) {
+    const ordemServico = await this.buscar(empresaId, ordemServicoId);
+    this.garantirVisibilidade(ordemServico, vinculo);
+    const [contato, seguintes, semFim] = await Promise.all([
+      this.buscarContato(ordemServico, vinculo),
+      this.contarSeguintes(ordemServico, vinculo),
+      this.buscarSemFim(ordemServico, vinculo),
+    ]);
+    return {
+      ...apresentar(ordemServico, vinculo),
+      contato,
+      seguintes,
+      semFimACadaSemanas: semFim?.intervaloSemanas ?? null,
+    };
+  }
+
+  private async buscar(empresaId: string, ordemServicoId: string) {
     const ordemServico = await this.prisma.ordemServico.findUnique({
       where: { id: ordemServicoId },
       include: INCLUDE_PADRAO,
     });
-
     if (!ordemServico || ordemServico.empresaId !== empresaId) {
       throw new NotFoundException('Ordem de serviço não encontrada');
     }
+    return ordemServico;
+  }
 
-    this.garantirVisibilidade(ordemServico, vinculo);
-    return apresentar(ordemServico, vinculo);
+  // Telefone e endereço do cliente: o admin sempre vê; o passeador, só enquanto o passeio está aberto
+  private async buscarContato(ordemServico: OrdemCompleta, vinculo: Vinculo) {
+    const podeVer =
+      vinculo.papel === PapelVinculo.ADMIN ||
+      (vinculo.papel === PapelVinculo.EXECUTOR && STATUS_ABERTOS.includes(ordemServico.status));
+    if (!podeVer) return null;
+    return this.prisma.user.findUnique({
+      where: { id: ordemServico.vinculoCliente.userId },
+      select: { telefone: true, endereco: true, instrucoesAcesso: true },
+    });
+  }
+
+  // Os próximos da mesma repetição, na mesma situação deste (o passeador só mexe nos dele)
+  private whereSeguintes(ordemServico: OrdemCompleta, vinculo: Vinculo): Prisma.OrdemServicoWhereInput {
+    return {
+      ...this.buildWhereVisibilidade(ordemServico.empresaId, vinculo),
+      serieId: ordemServico.serieId,
+      status: ordemServico.status,
+      dataAgendada: { gt: ordemServico.dataAgendada },
+    };
+  }
+
+  private async contarSeguintes(ordemServico: OrdemCompleta, vinculo: Vinculo) {
+    if (!ordemServico.serieId || !STATUS_REMARCAVEIS.includes(ordemServico.status)) return 0;
+    return this.prisma.ordemServico.count({ where: this.whereSeguintes(ordemServico, vinculo) });
+  }
+
+  // A repetição sem data para acabar desse passeio, se a pessoa pode mexer nela.
+  // Um passeador que só cobre um dia não decide pela repetição inteira.
+  private async buscarSemFim(ordemServico: OrdemCompleta, vinculo: Vinculo) {
+    if (!ordemServico.serieId || !STATUS_REMARCAVEIS.includes(ordemServico.status)) return null;
+    return this.prisma.repeticao.findFirst({
+      where: {
+        id: ordemServico.serieId,
+        ...(vinculo.papel === PapelVinculo.EXECUTOR
+          ? { itens: { some: { vinculoExecutorId: vinculo.id } } }
+          : {}),
+      },
+    });
   }
 
   async updateStatus(
@@ -242,15 +364,26 @@ export class OrdensServicoService {
     vinculo: Vinculo,
     dto: UpdateStatusOrdemServicoDto,
   ) {
-    const ordemServico = await this.prisma.ordemServico.findUnique({
-      where: { id: ordemServicoId },
-      include: INCLUDE_PADRAO,
-    });
-    if (!ordemServico || ordemServico.empresaId !== empresaId) {
-      throw new NotFoundException('Ordem de serviço não encontrada');
-    }
-
+    const ordemServico = await this.buscar(empresaId, ordemServicoId);
     this.garantirTransicaoPermitida(ordemServico, vinculo, dto.status);
+
+    const ordens = [ordemServico];
+    if (dto.serie) {
+      if (
+        !ordemServico.serieId ||
+        !STATUS_REMARCAVEIS.includes(ordemServico.status) ||
+        !STATUS_EM_SERIE.includes(dto.status)
+      ) {
+        throw new BadRequestException('Essa mudança não pode ser feita em toda a repetição');
+      }
+      ordens.push(
+        ...(await this.prisma.ordemServico.findMany({
+          where: this.whereSeguintes(ordemServico, vinculo),
+          include: INCLUDE_PADRAO,
+          orderBy: { dataAgendada: 'asc' },
+        })),
+      );
+    }
 
     const aceitando =
       dto.status === StatusOS.AGENDADO &&
@@ -262,43 +395,164 @@ export class OrdensServicoService {
       );
     }
 
-
     // Cancelar um passeio pago faria o dinheiro sumir das contas sem ninguém perceber
-    if (ordemServico.pagoEm && STATUS_SEM_VALOR.includes(dto.status)) {
+    if (STATUS_SEM_VALOR.includes(dto.status) && ordens.some((o) => o.pagoEm)) {
+      const oque = ordens.length > 1 ? 'Um desses passeios já foi pago.' : 'Esse passeio já foi pago.';
       throw new ConflictException(
         vinculo.papel === PapelVinculo.ADMIN
-          ? 'Esse passeio já foi pago. Desfaça o recebimento antes de cancelar.'
-          : 'Esse passeio já foi pago. Fale com a empresa para cancelar.',
+          ? `${oque} Desfaça o recebimento antes de cancelar.`
+          : `${oque} Fale com a empresa para cancelar.`,
       );
+    }
+
+    // Os seguintes da repetição são mais tarde: se este está no prazo, eles também estão
+    if (
+      vinculo.papel === PapelVinculo.CLIENTE &&
+      ordemServico.status === StatusOS.AGENDADO &&
+      dto.status === StatusOS.CANCELADO
+    ) {
+      await this.garantirPrazoDeCancelamento(empresaId, ordemServico.dataAgendada);
     }
 
     // Quem aceita o pedido do cliente confere a própria agenda. No caminho contrário não
     // precisa: o passeador já conferiu quando agendou.
     if (aceitando && ordemServico.status === StatusOS.PENDENTE_EXECUTOR) {
-      const executores = new Set(ordemServico.itens.map((i) => i.vinculoExecutorId));
-      for (const vinculoExecutorId of executores) {
-        await this.garantirHorarioLivre(vinculo, dto.permitirConflito, {
-          vinculoExecutorId,
-          inicio: ordemServico.dataAgendada,
-          minutos: minutosDoExecutor(ordemServico.itens, vinculoExecutorId),
-          vinculoClienteId: ordemServico.vinculoClienteId,
-          assistidoId: ordemServico.assistidoId,
-          ignorarOrdemId: ordemServico.id,
-        });
-      }
+      await this.garantirHorariosLivres(
+        vinculo,
+        dto.permitirConflito,
+        ordens.flatMap((o) => this.naAgenda(o, o.dataAgendada)),
+      );
     }
 
-    const atualizada = await this.prisma.$transaction(async (tx) => {
+    const encerrando = dto.status === StatusOS.RECUSADO || dto.status === StatusOS.CANCELADO;
+    const semFim = dto.serie ? await this.buscarSemFim(ordemServico, vinculo) : null;
+
+    await this.prisma.$transaction(async (tx) => {
+      // Para a repetição antes de cancelar: assim não nasce passeio novo no meio do caminho
+      if (semFim && encerrando) {
+        await tx.repeticao.deleteMany({ where: { id: semFim.id } });
+      }
       if (dto.status === StatusOS.FINALIZADO) {
         await gravarComissao(tx, { ordemServicoId });
       }
-      return tx.ordemServico.update({
-        where: { id: ordemServicoId },
-        data: { status: dto.status },
-        include: INCLUDE_PADRAO,
+      await tx.ordemServico.updateMany({
+        where: semFim
+          ? { OR: [{ id: ordemServicoId }, this.whereSeguintes(ordemServico, vinculo)] }
+          : { id: { in: ordens.map((o) => o.id) } },
+        data: { status: dto.status, ...SEM_PROPOSTA },
       });
+      if (ordemServico.serieId && (aceitando || encerrando)) {
+        await this.acompanharRepeticao(tx, ordemServico.serieId, !!semFim && aceitando);
+      }
     });
-    return apresentar(atualizada, vinculo);
+    return this.findOne(empresaId, ordemServicoId, vinculo);
+  }
+
+  // Repetição sem fim: sem nenhum passeio aberto ela acaba; sem nenhum esperando resposta, está confirmada
+  private async acompanharRepeticao(tx: Prisma.TransactionClient, serieId: string, aceitouTodos: boolean) {
+    const abertos = await tx.ordemServico.findMany({
+      where: { serieId, status: { in: STATUS_ABERTOS } },
+      select: { status: true },
+    });
+    if (!abertos.length) {
+      await tx.repeticao.deleteMany({ where: { id: serieId } });
+      return;
+    }
+    const esperando = abertos.some(
+      (o) => o.status === StatusOS.PENDENTE_CLIENTE || o.status === StatusOS.PENDENTE_EXECUTOR,
+    );
+    if (aceitouTodos || !esperando) {
+      await tx.repeticao.updateMany({ where: { id: serieId }, data: { confirmada: true } });
+    }
+  }
+
+  private async garantirPrazoDeCancelamento(empresaId: string, dataAgendada: Date) {
+    const { prazoCancelamentoHoras: prazo } = await this.prisma.empresa.findUniqueOrThrow({
+      where: { id: empresaId },
+    });
+    if (prazo && dataAgendada.getTime() - Date.now() < prazo * HORA) {
+      throw new ConflictException(
+        `Dá para cancelar pelo app até ${prazo} ${prazo === 1 ? 'hora' : 'horas'} antes. Fale com a empresa.`,
+      );
+    }
+  }
+
+  // Muda o dia ou o horário. O admin muda na hora. Entre cliente e passeador:
+  // - quem fez um pedido ainda sem resposta só corrige a data;
+  // - quem devia responder um pedido pode sugerir outra data, e aí o outro lado é quem aceita;
+  // - em um passeio já confirmado, a nova data fica como proposta e a atual vale até o outro aceitar.
+  async remarcar(empresaId: string, ordemServicoId: string, vinculo: Vinculo, dto: RemarcarDto) {
+    const ordemServico = await this.buscar(empresaId, ordemServicoId);
+    this.garantirVisibilidade(ordemServico, vinculo);
+    if (!STATUS_REMARCAVEIS.includes(ordemServico.status) || ordemServico.itens.some((i) => i.relatorio)) {
+      throw new BadRequestException('Só dá para remarcar um passeio que ainda não começou');
+    }
+    const novaData = new Date(dto.dataAgendada);
+    if (novaData < new Date()) {
+      throw new BadRequestException('A nova data não pode estar no passado');
+    }
+    if (novaData.getTime() === ordemServico.dataAgendada.getTime()) {
+      throw new BadRequestException('O passeio já está marcado para esse dia e horário');
+    }
+    await this.garantirHorariosLivres(vinculo, dto.permitirConflito, this.naAgenda(ordemServico, novaData));
+
+    const { papel } = vinculo;
+    let data: Prisma.OrdemServicoUpdateInput;
+    if (papel === PapelVinculo.ADMIN) {
+      data = { dataAgendada: novaData, ...SEM_PROPOSTA };
+    } else if (ordemServico.status === StatusOS.AGENDADO) {
+      data = { novaData, novaDataPor: papel };
+    } else {
+      data = {
+        dataAgendada: novaData,
+        status: papel === PapelVinculo.CLIENTE ? StatusOS.PENDENTE_EXECUTOR : StatusOS.PENDENTE_CLIENTE,
+      };
+    }
+    await this.prisma.ordemServico.update({ where: { id: ordemServicoId }, data });
+    return this.findOne(empresaId, ordemServicoId, vinculo);
+  }
+
+  async responderRemarcacao(
+    empresaId: string,
+    ordemServicoId: string,
+    vinculo: Vinculo,
+    dto: ResponderRemarcacaoDto,
+  ) {
+    const ordemServico = await this.buscar(empresaId, ordemServicoId);
+    this.garantirVisibilidade(ordemServico, vinculo);
+    const { novaData, novaDataPor } = ordemServico;
+    if (!novaData) {
+      throw new BadRequestException('Não há uma nova data esperando resposta');
+    }
+    if (dto.aceitar) {
+      if (novaDataPor === vinculo.papel) {
+        throw new ForbiddenException('Quem propôs a nova data não pode aceitá-la');
+      }
+      if (novaData < new Date()) {
+        throw new BadRequestException('A nova data já passou. Recuse e combine outra.');
+      }
+      // O cliente aceita o que o passeador propôs: ele já conferiu a agenda ao propor
+      if (vinculo.papel !== PapelVinculo.CLIENTE) {
+        await this.garantirHorariosLivres(vinculo, dto.permitirConflito, this.naAgenda(ordemServico, novaData));
+      }
+    }
+    await this.prisma.ordemServico.update({
+      where: { id: ordemServicoId },
+      data: dto.aceitar ? { dataAgendada: novaData, ...SEM_PROPOSTA } : SEM_PROPOSTA,
+    });
+    return this.findOne(empresaId, ordemServicoId, vinculo);
+  }
+
+  // O que esse passeio ocuparia na agenda de cada passeador, começando em "inicio"
+  private naAgenda(ordemServico: OrdemCompleta, inicio: Date): PasseioNaAgenda[] {
+    return [...new Set(ordemServico.itens.map((i) => i.vinculoExecutorId))].map((vinculoExecutorId) => ({
+      vinculoExecutorId,
+      inicio,
+      minutos: minutosDoExecutor(ordemServico.itens, vinculoExecutorId),
+      vinculoClienteId: ordemServico.vinculoClienteId,
+      assistidoIds: ordemServico.assistidos.map((a) => a.id),
+      ignorarOrdemId: ordemServico.id,
+    }));
   }
 
   // Admin passa um serviço para outro passeador (ex.: antes de remover alguém da equipe).
@@ -310,13 +564,7 @@ export class OrdensServicoService {
     vinculo: Vinculo,
     dto: TrocarExecutorDto,
   ) {
-    const ordemServico = await this.prisma.ordemServico.findUnique({
-      where: { id: ordemServicoId },
-      include: INCLUDE_PADRAO,
-    });
-    if (!ordemServico || ordemServico.empresaId !== empresaId) {
-      throw new NotFoundException('Ordem de serviço não encontrada');
-    }
+    const ordemServico = await this.buscar(empresaId, ordemServicoId);
     const item = ordemServico.itens.find((i) => i.id === itemId);
     if (!item) {
       throw new NotFoundException('Item da ordem de serviço não encontrado');
@@ -329,18 +577,52 @@ export class OrdensServicoService {
     }
 
     await this.buscarAssociacao(empresaId, item.servico, dto.vinculoExecutorId);
-    await this.garantirHorarioLivre(vinculo, dto.permitirConflito, {
-      vinculoExecutorId: dto.vinculoExecutorId,
-      inicio: ordemServico.dataAgendada,
-      minutos: item.servico.duracaoMinutos,
-      vinculoClienteId: ordemServico.vinculoClienteId,
-      assistidoId: ordemServico.assistidoId,
-      ignorarOrdemId: ordemServico.id,
-    });
 
-    await this.prisma.ordemServicoItem.update({
-      where: { id: itemId },
-      data: { vinculoExecutorId: dto.vinculoExecutorId },
+    // Os próximos da repetição em que o mesmo passeador faz esse serviço
+    const { serieId } = ordemServico;
+    const mesmoItem = { servicoId: item.servicoId, vinculoExecutorId: item.vinculoExecutorId, relatorio: null };
+    const seguintes =
+      dto.serie && serieId
+        ? await this.prisma.ordemServico.findMany({
+            where: {
+              serieId,
+              status: { in: STATUS_REMARCAVEIS },
+              dataAgendada: { gt: ordemServico.dataAgendada },
+              itens: { some: mesmoItem },
+            },
+            include: INCLUDE_PADRAO,
+          })
+        : [];
+    await this.garantirHorariosLivres(
+      vinculo,
+      dto.permitirConflito,
+      [ordemServico, ...seguintes].map((o) => ({
+        vinculoExecutorId: dto.vinculoExecutorId,
+        inicio: o.dataAgendada,
+        minutos: item.servico.duracaoMinutos,
+        vinculoClienteId: o.vinculoClienteId,
+        assistidoIds: o.assistidos.map((a) => a.id),
+        ignorarOrdemId: o.id,
+      })),
+    );
+
+    const { vinculoExecutorId } = dto;
+    await this.prisma.$transaction(async (tx) => {
+      await tx.ordemServicoItem.update({ where: { id: itemId }, data: { vinculoExecutorId } });
+      if (!dto.serie || !serieId) return;
+      await tx.ordemServicoItem.updateMany({
+        where: { ...mesmoItem, ordemServicoId: { in: seguintes.map((o) => o.id) } },
+        data: { vinculoExecutorId },
+      });
+      // Nos que ainda vão ser criados: se esse dia já era de um substituto, troca quem faz o serviço
+      const { servicoId } = item;
+      const { count } = await tx.repeticaoItem.updateMany({
+        where: { repeticaoId: serieId, servicoId, vinculoExecutorId: item.vinculoExecutorId },
+        data: { vinculoExecutorId },
+      });
+      if (!count) {
+        await tx.repeticaoItem.updateMany({ where: { repeticaoId: serieId, servicoId }, data: { vinculoExecutorId } });
+      }
     });
     return this.findOne(empresaId, ordemServicoId, vinculo);
   }
@@ -391,13 +673,7 @@ export class OrdensServicoService {
     vinculo: Vinculo,
     dto: CreateRelatorioDto,
   ) {
-    const ordemServico = await this.prisma.ordemServico.findUnique({
-      where: { id: ordemServicoId },
-      include: INCLUDE_PADRAO,
-    });
-    if (!ordemServico || ordemServico.empresaId !== empresaId) {
-      throw new NotFoundException('Ordem de serviço não encontrada');
-    }
+    const ordemServico = await this.buscar(empresaId, ordemServicoId);
 
     const item = ordemServico.itens.find((i) => i.id === itemId);
     if (!item) {
@@ -485,6 +761,7 @@ export class OrdensServicoService {
     empresaId: string,
     vinculoClienteId: string,
     item: { servicoId: string; vinculoExecutorId: string },
+    quantidade: number,
   ) {
     const servico = await this.prisma.servico.findUnique({
       where: { id: item.servicoId },
@@ -503,10 +780,11 @@ export class OrdensServicoService {
 
     // Vale o preço combinado com o cliente; sem ele, o preço próprio do passeador
     // (aprovado pelo admin); sem os dois, o do catálogo
+    const preco = precoCliente?.valor ?? associacao.valor ?? servico.valor;
     return {
       servicoId: item.servicoId,
       vinculoExecutorId: item.vinculoExecutorId,
-      valor: Number(precoCliente?.valor ?? associacao.valor ?? servico.valor),
+      valor: preco.mul(quantidade).toNumber(),
       duracaoMinutos: servico.duracaoMinutos,
     };
   }
@@ -545,61 +823,96 @@ export class OrdensServicoService {
 
   // Dois passeios do mesmo passeador no mesmo horário: o cliente precisa escolher outro;
   // o admin e o passeador são avisados e podem confirmar (passeio em grupo existe).
-  private async garantirHorarioLivre(
+  private async garantirHorariosLivres(
     quemPede: Vinculo,
     permitirConflito: boolean | undefined,
-    passeio: PasseioNaAgenda,
+    passeios: PasseioNaAgenda[],
   ) {
     const ehCliente = quemPede.papel === PapelVinculo.CLIENTE;
     if (permitirConflito && !ehCliente) return;
 
-    const conflitos = await this.buscarConflitos(passeio);
+    const conflitos = await this.buscarConflitos(passeios);
     if (!conflitos.length) return;
+
+    // Quais das datas pedidas não dão (importa na repetição)
+    const horarios = [...new Set(conflitos.map((c) => c.passeio.inicio.toISOString()))];
 
     // O cliente não fica sabendo quem são os outros clientes
     if (ehCliente) {
       throw new ConflictException({
-        message: 'Esse horário não está disponível. Escolha outro.',
+        message:
+          horarios.length > 1
+            ? 'Alguns desses horários não estão disponíveis.'
+            : 'Esse horário não está disponível. Escolha outro.',
         codigo: 'CONFLITO_HORARIO',
+        horarios,
       });
     }
-    const passeador = conflitos[0].itens.find(
-      (i) => i.vinculoExecutorId === passeio.vinculoExecutorId,
+    const passeador = conflitos[0].ordem.itens.find(
+      (i) => i.vinculoExecutorId === conflitos[0].passeio.vinculoExecutorId,
     )!.vinculoExecutor.user.nome;
     throw new ConflictException({
-      message: `${passeador} já tem passeio marcado nesse horário.`,
+      message:
+        horarios.length > 1
+          ? `${passeador} já tem passeio marcado em ${horarios.length} desses horários.`
+          : `${passeador} já tem passeio marcado nesse horário.`,
       codigo: 'CONFLITO_HORARIO',
-      conflitos: conflitos.map((o) => ({
-        ordemServicoId: o.id,
-        dataAgendada: o.dataAgendada,
-        cliente: o.vinculoCliente.user.nome,
-        assistido: o.assistido?.nome ?? null,
+      horarios,
+      conflitos: conflitos.map(({ ordem, ocupado }) => ({
+        dataAgendada: ocupado,
+        cliente: ordem.vinculoCliente.user.nome,
+        assistido: ordem.assistidos.map((a) => a.nome).join(', ') || null,
       })),
     });
   }
 
-  private async buscarConflitos(passeio: PasseioNaAgenda) {
-    const inicio = passeio.inicio.getTime();
-    const fim = inicio + passeio.minutos * MINUTO;
+  // Uma consulta só para todas as datas; a comparação de horários é feita aqui
+  private async buscarConflitos(passeios: PasseioNaAgenda[]) {
+    const inicios = passeios.map((p) => p.inicio.getTime());
+    const fins = passeios.map((p) => p.inicio.getTime() + p.minutos * MINUTO);
+    const periodo = { gt: new Date(Math.min(...inicios) - SEMANA), lt: new Date(Math.max(...fins)) };
     const candidatas = await this.prisma.ordemServico.findMany({
       where: {
-        id: { not: passeio.ignorarOrdemId },
+        id: { notIn: passeios.flatMap((p) => p.ignorarOrdemId ?? []) },
         status: { in: STATUS_ABERTOS },
-        dataAgendada: { gt: new Date(inicio - SEMANA), lt: new Date(fim) },
-        itens: { some: { vinculoExecutorId: passeio.vinculoExecutorId } },
+        // Uma nova data proposta também segura o horário
+        OR: [{ dataAgendada: periodo }, { novaData: periodo }],
+        itens: { some: { vinculoExecutorId: { in: passeios.map((p) => p.vinculoExecutorId) } } },
       },
       include: INCLUDE_PADRAO,
       orderBy: { dataAgendada: 'asc' },
     });
 
-    return candidatas.filter((outra) => {
-      // Dois pets do mesmo cliente passeiam juntos: não é conflito
-      const outroPetDoMesmoCliente =
-        outra.vinculoClienteId === passeio.vinculoClienteId &&
-        outra.assistidoId !== passeio.assistidoId;
-      if (outroPetDoMesmoCliente) return false;
-      const minutos = minutosDoExecutor(outra.itens, passeio.vinculoExecutorId);
-      return outra.dataAgendada.getTime() + minutos * MINUTO > inicio;
+    // As repetições sem fim seguram também as datas que ainda não viraram passeio
+    const repeticoes = await this.prisma.repeticao.findMany({
+      where: { itens: { some: { vinculoExecutorId: { in: passeios.map((p) => p.vinculoExecutorId) } } } },
+      include: {
+        vinculoCliente: VINCULO_SEGURO,
+        assistidos: { orderBy: { nome: 'asc' } },
+        itens: { include: { servico: true, vinculoExecutor: VINCULO_SEGURO } },
+      },
+    });
+
+    return passeios.flatMap((passeio) => {
+      const inicio = passeio.inicio.getTime();
+      const fim = inicio + passeio.minutos * MINUTO;
+      return [...candidatas, ...repeticoes].flatMap((ordem) => {
+        const duracao = minutosDoExecutor(ordem.itens, passeio.vinculoExecutorId) * MINUTO;
+        if (!duracao) return [];
+        // Outros pets do mesmo cliente passeiam juntos: não é conflito
+        const pets = ordem.assistidos.map((a) => a.id);
+        const semPets = !pets.length && !passeio.assistidoIds.length;
+        const mesmoPet = semPets || pets.some((id) => passeio.assistidoIds.includes(id));
+        if (ordem.vinculoClienteId === passeio.vinculoClienteId && !mesmoPet) return [];
+
+        const ocupado =
+          'proximas' in ordem
+            ? dataNoPeriodo(ordem, inicio, fim, duracao)
+            : [ordem.dataAgendada, ordem.novaData].find(
+                (d) => d && d.getTime() < fim && d.getTime() + duracao > inicio,
+              );
+        return ocupado ? [{ passeio, ordem, ocupado }] : [];
+      });
     });
   }
 

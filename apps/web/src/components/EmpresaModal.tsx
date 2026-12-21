@@ -19,17 +19,28 @@ function mensagemDeErro(erro: unknown) {
   return 'Não foi possível salvar. Tente de novo.';
 }
 
-// Logo, nome e pagamento dos passeadores (só o administrador abre)
+// Horas antes do passeio até quando o cliente cancela sozinho (0 = sem prazo)
+const PRAZOS = [0, 2, 6, 12, 24, 48, 72];
+
+// Logo, nome, telefone, prazo de cancelamento e pagamento dos passeadores (só o administrador abre)
 export function EmpresaModal({ open, onClose, empresa }: { open: boolean; onClose: () => void; empresa: Empresa }) {
   const queryClient = useQueryClient();
   const [nome, setNome] = useState(empresa.nome);
+  const [telefone, setTelefone] = useState(empresa.telefone ?? '');
+  const [prazo, setPrazo] = useState(empresa.prazoCancelamentoHoras);
   const [logoUrl, setLogoUrl] = useState<string | null>(empresa.logoUrl);
   const [modelo, setModelo] = useState<ModeloRemuneracao>(empresa.modeloRemuneracao);
   const [criarSugeridos, setCriarSugeridos] = useState(false);
 
   const salvar = useMutation({
     mutationFn: async () => {
-      await api.patch(`/empresas/${empresa.id}`, { nome: nome.trim(), logoUrl, modeloRemuneracao: modelo });
+      await api.patch(`/empresas/${empresa.id}`, {
+        nome: nome.trim(),
+        telefone: telefone.trim(),
+        prazoCancelamentoHoras: prazo,
+        logoUrl,
+        modeloRemuneracao: modelo,
+      });
       if (criarSugeridos) {
         await api.post(`/empresas/${empresa.id}/servicos-sugeridos`);
       }
@@ -41,13 +52,16 @@ export function EmpresaModal({ open, onClose, empresa }: { open: boolean; onClos
     },
   });
 
+  // Um prazo salvo fora da lista também aparece, para não ser trocado sem querer
+  const prazos = [...new Set([...PRAZOS, empresa.prazoCancelamentoHoras])].sort((a, b) => a - b);
+
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
     salvar.mutate();
   }
 
   return (
-    <Modal open={open} onClose={onClose} title="Dados da empresa" description="Logo, nome e pagamento dos passeadores." largo>
+    <Modal open={open} onClose={onClose} title="Dados da empresa" description="Logo, contato, prazo de cancelamento e pagamento dos passeadores." largo>
       <form onSubmit={handleSubmit} className="flex flex-col gap-6">
         <div className="grid gap-5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] sm:items-start">
           <LogoCampo valor={logoUrl} onChange={setLogoUrl} segmento={empresa.segmento} />
@@ -58,6 +72,36 @@ export function EmpresaModal({ open, onClose, empresa }: { open: boolean; onClos
             onChange={(e) => setNome(e.target.value)}
             required
           />
+        </div>
+
+        <div className="grid gap-5 border-t border-border pt-5 sm:grid-cols-2 sm:items-start">
+          <Input
+            label="Telefone da empresa"
+            name="telefoneEmpresa"
+            type="tel"
+            placeholder="(11) 91234-5678"
+            dica="Aparece para o cliente quando ele precisa falar com vocês."
+            value={telefone}
+            onChange={(e) => setTelefone(e.target.value)}
+          />
+          <div>
+            <label htmlFor="prazoCancelamento" className="rotulo">
+              Prazo para o cliente cancelar
+            </label>
+            <select
+              id="prazoCancelamento"
+              value={prazo}
+              onChange={(e) => setPrazo(Number(e.target.value))}
+              className="campo"
+            >
+              {prazos.map((h) => (
+                <option key={h} value={h}>
+                  {h === 0 ? 'Sem prazo' : `Até ${h} ${h === 1 ? 'hora' : 'horas'} antes`}
+                </option>
+              ))}
+            </select>
+            <p className="mt-1.5 text-xs text-text-subtle">Depois do prazo, o cliente precisa falar com a empresa.</p>
+          </div>
         </div>
 
         <div className="flex flex-col gap-3 border-t border-border pt-5">

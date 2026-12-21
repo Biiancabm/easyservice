@@ -1,8 +1,9 @@
-import { ChevronsUpDown, LogOut, Monitor, Moon, Sun, type LucideIcon } from 'lucide-react';
+import { ChevronsUpDown, LogOut, Monitor, Moon, Sun, UserRound, type LucideIcon } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../lib/auth-context';
 import { useTema, type PreferenciaTema } from '../lib/tema';
 import { ItemInstalarApp } from './InstalarApp';
+import { MeusDadosModal } from './MeusDadosModal';
 import { Avatar } from './ui/Avatar';
 
 const OPCOES_TEMA: { valor: PreferenciaTema; label: string; icon: LucideIcon }[] = [
@@ -59,11 +60,12 @@ export function SeletorTema() {
   );
 }
 
-// Botão com o nome da pessoa que abre: email, tema e sair.
+// Botão com o nome da pessoa que abre: email, tema, meus dados e sair.
 // "compacto" mostra só o avatar (barra do celular); "acima" abre o menu para cima (rodapé da lateral)
 export function UserMenu({ compacto = false, acima = false }: { compacto?: boolean; acima?: boolean }) {
   const { user, sair } = useAuth();
   const [aberto, setAberto] = useState(false);
+  const [dadosAberto, setDadosAberto] = useState(false);
   const ref = useFecharFora<HTMLDivElement>(aberto, () => setAberto(false));
   if (!user) return null;
 
@@ -111,6 +113,18 @@ export function UserMenu({ compacto = false, acima = false }: { compacto?: boole
             <button
               type="button"
               role="menuitem"
+              onClick={() => {
+                setAberto(false);
+                setDadosAberto(true);
+              }}
+              className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium text-text-muted transition-colors hover:bg-surface hover:text-text"
+            >
+              <UserRound size={15} />
+              Meus dados
+            </button>
+            <button
+              type="button"
+              role="menuitem"
               onClick={sair}
               className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] font-medium text-text-muted transition-colors hover:bg-danger-soft hover:text-danger"
             >
@@ -120,6 +134,8 @@ export function UserMenu({ compacto = false, acima = false }: { compacto?: boole
           </div>
         </div>
       )}
+
+      {dadosAberto && <MeusDadosModal onClose={() => setDadosAberto(false)} />}
     </div>
   );
 }

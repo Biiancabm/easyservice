@@ -17,8 +17,17 @@ export interface Usuario {
   id: string;
   nome: string;
   email: string;
-  telefone: string | null;
 }
+
+// Telefone e endereço: só o admin, o passeador que atende e a própria pessoa recebem
+export interface Contato {
+  telefone: string | null;
+  endereco: string | null;
+  instrucoesAcesso: string | null; // portaria, chave, onde deixar o pet...
+}
+
+// A conta de quem está usando o app
+export type Conta = Usuario & Contato;
 
 export interface Empresa {
   id: string;
@@ -27,6 +36,7 @@ export interface Empresa {
   telefone: string | null;
   segmento: Segmento;
   modeloRemuneracao: ModeloRemuneracao;
+  prazoCancelamentoHoras: number; // 0 = o cliente cancela a qualquer hora
   logoUrl: string | null;
   criadoPorId: string;
   criadoEm: string;
@@ -108,7 +118,7 @@ export interface Membro {
   papel: PapelVinculo;
   status: StatusVinculo;
   criadoEm: string;
-  user: Usuario;
+  user: Usuario & Contato;
   vinculoResponsavelId: string | null;
   comissaoPercentual: string | null;
   salarioMensal: string | null;
@@ -158,6 +168,10 @@ export interface OrdemServico {
   vinculoClienteId: string;
   status: StatusOS;
   dataAgendada: string;
+  serieId: string | null; // passeios criados juntos como repetição
+  // Nova data proposta por um lado, esperando o outro aceitar
+  novaData: string | null;
+  novaDataPor: PapelVinculo | null;
   observacoes: string | null;
   valorTotal: string;
   pagoEm: string | null;
@@ -165,9 +179,17 @@ export interface OrdemServico {
   criadoPorId: string;
   criadoEm: string;
   atualizadoEm: string;
-  assistido: Assistido | null;
+  assistidos: Assistido[]; // os pets desse passeio
   vinculoCliente: Vinculo & { user: Usuario };
   itens: OrdemServicoItem[];
+}
+
+// O detalhe traz também o contato do cliente e quantos passeios da repetição vêm depois
+export interface OrdemServicoDetalhe extends OrdemServico {
+  contato: Contato | null;
+  seguintes: number;
+  // Repetição sem data para acabar: de quantas em quantas semanas (vazio = não é, ou a pessoa não decide por ela)
+  semFimACadaSemanas: number | null;
 }
 
 // Quem recebe o cuidado: o pet, a criança, o imóvel... (o nome muda por ramo)

@@ -2,6 +2,7 @@ import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
+import { dadosDaConta } from './dados-da-conta';
 import { PrismaService } from '../prisma/prisma.service';
 
 interface JwtPayload {
@@ -30,11 +31,6 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       throw new UnauthorizedException();
     }
 
-    return {
-      id: user.id,
-      nome: user.nome,
-      email: user.email,
-      telefone: user.telefone,
-    };
+    return dadosDaConta(user);
   }
 }

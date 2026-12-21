@@ -3,6 +3,8 @@ import type { ConflitoHorario } from '../lib/erros';
 import { formatarDataHora } from '../lib/format';
 import { Button } from './ui/Button';
 
+const MAX_VISIVEIS = 6;
+
 // Aviso de dois passeios no mesmo horário. Quem pode confirmar (admin e passeador) recebe
 // o botão para seguir mesmo assim, porque passeio em grupo existe.
 export function AvisoConflito({
@@ -23,11 +25,12 @@ export function AvisoConflito({
         <div className="min-w-0">
           <p className="font-medium text-text">{conflito.mensagem}</p>
           <ul className="mt-1 text-[13px] text-text-muted">
-            {conflito.passeios.map((p) => (
-              <li key={p.ordemServicoId}>
+            {conflito.passeios.slice(0, MAX_VISIVEIS).map((p, i) => (
+              <li key={i}>
                 {formatarDataHora(p.dataAgendada)} · {p.assistido ? `${p.assistido}, de ${p.cliente}` : p.cliente}
               </li>
             ))}
+            {conflito.passeios.length > MAX_VISIVEIS && <li>e mais {conflito.passeios.length - MAX_VISIVEIS}</li>}
           </ul>
           <p className="mt-1 text-[13px] text-text-muted">Se for um passeio em grupo, pode confirmar.</p>
         </div>

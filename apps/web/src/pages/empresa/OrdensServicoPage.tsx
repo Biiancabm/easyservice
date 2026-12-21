@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowRight,
+  MapPin,
   CalendarClock,
   CheckCircle2,
   ClipboardList,
@@ -9,12 +10,13 @@ import {
   Plus,
   Trash2,
 } from 'lucide-react';
-import type { AxiosError } from 'axios';
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { useNavigate, useOutletContext, useSearchParams } from 'react-router-dom';
 import { AvisoConflito } from '../../components/AvisoConflito';
 import { AgendaLista, hora, resumoServicos, rotuloDia } from '../../components/AgendaLista';
 import { ListasBriefing } from '../../components/Assistido';
+import { MeusDadosModal } from '../../components/MeusDadosModal';
+import { RepetirCampo } from '../../components/RepetirCampo';
 import { StatusBadge } from '../../components/ui/Badge';
 import { Button, IconButton } from '../../components/ui/Button';
 import { PageHeader, Skeleton } from '../../components/ui/Card';
@@ -22,22 +24,18 @@ import { EmptyState } from '../../components/ui/EmptyState';
 import { Input } from '../../components/ui/Input';
 import { Modal } from '../../components/ui/Modal';
 import { api } from '../../lib/api';
-import { conflitoDeHorario } from '../../lib/erros';
-import { formatarMoeda } from '../../lib/format';
-import { acaoDoFuncionario, type AcaoFuncionario } from '../../lib/ordens';
+import { useAuth } from '../../lib/auth-context';
+import { conflitoDeHorario, mensagemDaApi } from '../../lib/erros';
+import { formatarDiaHora, formatarMoeda } from '../../lib/format';
+import { acaoDoFuncionario, esperaMinhaResposta, primeirosDaRepeticao, type AcaoFuncionario } from '../../lib/ordens';
 import { precoCombinado, precoDe, usePrecosCliente } from '../../lib/precos';
+import { datasDaRepeticao, MAX_PASSEIOS, SEM_REPETICAO } from '../../lib/repeticao';
 import { configSegmento, texto } from '../../lib/segmentos';
 import type { Assistido, Membro, OrdemServico, Servico } from '../../types';
 import type { EmpresaOutletContext } from './EmpresaLayout';
 
 type Termos = EmpresaOutletContext['termos'];
 type Aba = 'proximos' | 'anteriores';
-
-// Mensagem de erro que a API devolveu (ex.: "Você só pode agendar para os seus clientes")
-function mensagemErro(erro: unknown) {
-  const message = (erro as AxiosError<{ message?: string | string[] }> | null)?.response?.data?.message;
-  return Array.isArray(message) ? message[0] : message;
-}
 
 const ativa = (os: OrdemServico) =>
   ['PENDENTE_EXECUTOR', 'PENDENTE_CLIENTE', 'AGENDADO', 'EXECUTANDO'].includes(os.status);
@@ -253,11 +251,14 @@ function ProximoFoco({
           <div className="sm:shrink-0">{acao}</div>
         </div>
       </div>
-      {os.assistido && (!!os.assistido.informacoes?.length || !!os.assistido.lembretes?.length) && (
-        <div className="border-t border-border bg-surface/60 px-4 py-3.5 sm:px-5">
-          <ListasBriefing assistido={os.assistido} compacto />
-        </div>
-      )}
+      {os.assistidos
+        .filter((a) => a.informacoes.length || a.lembretes.length)
+        .map((assistido) => (
+          <div key={assistido.id} className="border-t border-border bg-surface/60 px-4 py-3.5 sm:px-5">
+            {os.assistidos.length > 1 && <p className="mb-2 text-sm font-semibold text-text">{assistido.nome}</p>}
+            <ListasBriefing assistido={assistido} compacto />
+          </div>
+        ))}
     </section>
   );
 }
@@ -275,6 +276,33 @@ function PlacaHorario({ rotulo, horario, andamento }: { rotulo: string; horario:
   );
 }
 
+// Sem telefone ou endereço, o passeador não sabe onde buscar o pet nem para quem ligar
+function FaltaContato() {
+  const { user } = useAuth();
+  const [aberto, setAberto] = useState(false);
+  const falta = [!user?.telefone && 'telefone', !user?.endereco && 'endereço'].filter(Boolean).join(' e ');
+
+  return (
+    <>
+      {falta && (
+        <section className="flex flex-col gap-3 rounded-xl border border-primary-line bg-panel p-4 shadow-card sm:flex-row sm:items-center sm:justify-between">
+          <p className="flex gap-2.5 text-sm text-text-muted">
+            <MapPin size={17} className="mt-px shrink-0 text-primary-text" />
+            <span>
+              <span className="font-semibold text-text">Falta seu {falta}.</span> O passeador precisa disso para buscar o
+              pet e falar com você.
+            </span>
+          </p>
+          <Button tamanho="sm" className="self-end sm:self-auto" onClick={() => setAberto(true)}>
+            Preencher
+          </Button>
+        </section>
+      )}
+      {aberto && <MeusDadosModal onClose={() => setAberto(false)} />}
+    </>
+  );
+}
+
 function HistoricoCliente({
   termos,
   ordens,
@@ -289,13 +317,14 @@ function HistoricoCliente({
   onPedir: () => void;
 }) {
   const { responsavel } = useOutletContext<EmpresaOutletContext>();
+  // Agendamentos e novas datas do passeador que o cliente precisa responder
+  const esperando = ordens.filter((o) => esperaMinhaResposta(o, 'CLIENTE')).sort((a, b) => tempo(a) - tempo(b));
+  const paraResponder = primeirosDaRepeticao(esperando);
   const emAndamento = ordens.find((o) => o.status === 'EXECUTANDO');
-  const proxima = ordens.filter((o) => o.status === 'AGENDADO').sort((a, b) => tempo(a) - tempo(b))[0];
+  const proxima = ordens.filter((o) => o.status === 'AGENDADO' && !esperando.includes(o)).sort((a, b) => tempo(a) - tempo(b))[0];
   const destaque = emAndamento ?? proxima;
-  // Agendamentos feitos pelo passeador que o cliente precisa aceitar
-  const paraResponder = ordens.filter((o) => o.status === 'PENDENTE_CLIENTE').sort((a, b) => tempo(a) - tempo(b));
 
-  const historico = ordens.filter((o) => o.id !== destaque?.id && o.status !== 'PENDENTE_CLIENTE');
+  const historico = ordens.filter((o) => o.id !== destaque?.id && !esperando.includes(o));
   // Agendados leem para frente (como o percurso); anteriores, do mais recente para trás
   const agendados = historico.filter(ativa).sort((a, b) => tempo(a) - tempo(b));
   const anteriores = historico.filter((o) => !ativa(o)).sort((a, b) => tempo(b) - tempo(a));
@@ -322,10 +351,12 @@ function HistoricoCliente({
         </p>
       )}
 
+      <FaltaContato />
+
       {paraResponder.length > 0 && (
         <section>
           <p className="mb-2 text-sm font-semibold text-text">
-            {paraResponder.length === 1 ? 'Um agendamento' : `${paraResponder.length} agendamentos`} para você aceitar
+            {paraResponder.length === 1 ? 'Um pedido espera' : `${paraResponder.length} pedidos esperam`} sua resposta
           </p>
           <AgendaLista
             ordens={paraResponder}
@@ -423,7 +454,7 @@ function NovaOsModal({
   termos: Termos;
   onClose: () => void;
 }) {
-  const { papel, vinculoId, segmento, responsavel } = useOutletContext<EmpresaOutletContext>();
+  const { papel, vinculoId, segmento, responsavel, empresa } = useOutletContext<EmpresaOutletContext>();
   const configAssistido = configSegmento(segmento).assistido;
   const souFuncionario = papel === 'EXECUTOR';
   const souCliente = papel === 'CLIENTE';
@@ -432,8 +463,10 @@ function NovaOsModal({
   const queryClient = useQueryClient();
   const [clienteEscolhido, setVinculoClienteId] = useState('');
   const vinculoClienteId = souCliente ? vinculoId : clienteEscolhido;
-  const [assistidoId, setAssistidoId] = useState('');
+  // null = a pessoa ainda não mexeu: se o cliente só tem um pet, ele já vem marcado
+  const [petsEscolhidos, setPetsEscolhidos] = useState<string[] | null>(null);
   const [dataAgendada, setDataAgendada] = useState('');
+  const [repeticao, setRepeticao] = useState(SEM_REPETICAO);
   const [observacoes, setObservacoes] = useState('');
   const itemVazio = () => ({ servicoId: '', vinculoExecutorId: executorFixo ?? '' });
   const [itens, setItens] = useState(() => [itemVazio()]);
@@ -458,6 +491,15 @@ function NovaOsModal({
     enabled: open && !!configAssistido && !!vinculoClienteId,
   });
 
+  const assistidoIds =
+    petsEscolhidos ?? (assistidosDoCliente?.length === 1 ? assistidosDoCliente.map((a) => a.id) : []);
+  const quantidadePets = Math.max(1, assistidoIds.length);
+
+  const datasRepetidas = datasDaRepeticao(dataAgendada, repeticao);
+  const semFim = repeticao.ativa && repeticao.semFim;
+  const quantidadePasseios = datasRepetidas.length + 1;
+  const repeticaoInvalida = repeticao.ativa && !semFim && (!datasRepetidas.length || quantidadePasseios > MAX_PASSEIOS);
+
   // Preços combinados com esse cliente, se houver
   const { data: precos } = usePrecosCliente(empresaId, vinculoClienteId, open);
   const temPrecoCombinado = itens.some((item) => precoCombinado(item.servicoId, precos) !== null);
@@ -470,10 +512,12 @@ function NovaOsModal({
     (s) => s.ativo && s.aprovado && (executorFixo === null || s.executores.some((e) => e.vinculoExecutorId === executorFixo)),
   );
 
-  const total = itens.reduce((soma, item) => {
+  // O preço de cada serviço é por pet
+  const porPet = itens.reduce((soma, item) => {
     const servico = servicos?.find((s) => s.id === item.servicoId);
     return soma + (servico ? precoDe(servico, item.vinculoExecutorId, precos) : 0);
   }, 0);
+  const total = porPet * quantidadePets;
 
   // Sugestão de executor: o responsável pelo cliente, se ele faz esse serviço
   function executorPadrao(servicoId: string, responsavel = responsavelId) {
@@ -484,7 +528,7 @@ function NovaOsModal({
 
   function escolherCliente(id: string) {
     setVinculoClienteId(id);
-    setAssistidoId('');
+    setPetsEscolhidos(null);
     const novoResponsavel = clientes?.find((c) => c.id === id)?.vinculoResponsavelId ?? '';
     setItens((atual) =>
       atual.map((item) =>
@@ -497,8 +541,10 @@ function NovaOsModal({
     mutationFn: async (permitirConflito: boolean) =>
       api.post(`/empresas/${empresaId}/ordens-servico`, {
         vinculoClienteId: souCliente ? undefined : vinculoClienteId,
-        assistidoId: assistidoId || undefined,
+        assistidoIds,
         dataAgendada: new Date(dataAgendada).toISOString(),
+        repeticoes: datasRepetidas.length ? datasRepetidas.map((d) => d.toISOString()) : undefined,
+        semFimACadaSemanas: semFim ? repeticao.intervaloSemanas : undefined,
         observacoes: observacoes || undefined,
         itens,
         permitirConflito: permitirConflito || undefined,
@@ -507,7 +553,8 @@ function NovaOsModal({
       queryClient.invalidateQueries({ queryKey: ['ordens-servico', empresaId] });
       onClose();
       setVinculoClienteId('');
-      setAssistidoId('');
+      setPetsEscolhidos(null);
+      setRepeticao(SEM_REPETICAO);
       setDataAgendada('');
       setObservacoes('');
       setItens([itemVazio()]);
@@ -529,7 +576,9 @@ function NovaOsModal({
     mutation.mutate(false);
   }
 
-  const conflito = souCliente ? null : conflitoDeHorario(mutation.error);
+  const horarioOcupado = conflitoDeHorario(mutation.error);
+  const conflito = souCliente ? null : horarioOcupado;
+  const faltaPet = !!configAssistido && !assistidoIds.length;
 
   return (
     <Modal
@@ -589,24 +638,35 @@ function NovaOsModal({
 
         {configAssistido && vinculoClienteId && assistidosDoCliente && (
           <div>
-            <label htmlFor="os-assistido" className="rotulo">
-              {configAssistido.termo.singular}
-            </label>
+            <p className="rotulo" id="os-pets">
+              {assistidosDoCliente.length > 1 ? configAssistido.termo.plural : configAssistido.termo.singular}
+            </p>
             {assistidosDoCliente.length ? (
-              <select
-                id="os-assistido"
-                required
-                value={assistidoId}
-                onChange={(e) => setAssistidoId(e.target.value)}
-                className="campo"
-              >
-                <option value="">Selecione…</option>
-                {assistidosDoCliente.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.nome}
-                  </option>
-                ))}
-              </select>
+              <div role="group" aria-labelledby="os-pets" className="flex flex-wrap gap-2">
+                {assistidosDoCliente.map((a) => {
+                  const marcado = assistidoIds.includes(a.id);
+                  return (
+                    <label
+                      key={a.id}
+                      className={`flex h-10 cursor-pointer items-center gap-2 rounded-lg border px-3 text-sm font-medium transition-colors ${
+                        marcado
+                          ? 'border-primary bg-primary-soft text-primary-text'
+                          : 'border-border-strong bg-panel text-text hover:bg-surface'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={marcado}
+                        onChange={() =>
+                          setPetsEscolhidos(marcado ? assistidoIds.filter((id) => id !== a.id) : [...assistidoIds, a.id])
+                        }
+                        className="h-4 w-4 rounded"
+                      />
+                      {a.nome}
+                    </label>
+                  );
+                })}
+              </div>
             ) : (
               <p className="rounded-lg bg-surface px-3 py-2.5 text-[13px] text-text-muted">
                 {souCliente
@@ -628,6 +688,14 @@ function NovaOsModal({
           required
           value={dataAgendada}
           onChange={(e) => setDataAgendada(e.target.value)}
+        />
+
+        <RepetirCampo
+          valor={repeticao}
+          onChange={setRepeticao}
+          inicio={dataAgendada}
+          datas={datasRepetidas}
+          souPasseador={souFuncionario}
         />
 
         <div>
@@ -692,17 +760,27 @@ function NovaOsModal({
             <div className="flex items-center justify-between bg-surface/60 px-3 py-2">
               <button
                 type="button"
-                className="inline-flex items-center gap-1.5 text-[13px] font-medium text-text-muted hover:text-text"
+                className="inline-flex shrink-0 items-center gap-1.5 text-[13px] font-medium text-text-muted hover:text-text"
                 onClick={() => setItens((atual) => [...atual, itemVazio()])}
               >
                 <Plus size={14} />
                 Adicionar serviço
               </button>
-              <span className="num text-[13px] text-text-muted">
-                Total <span className="font-semibold text-text">{formatarMoeda(total)}</span>
+              <span className="num text-right text-[13px] text-text-muted">
+                {repeticao.ativa ? 'Cada passeio' : 'Total'} <span className="font-semibold text-text">{formatarMoeda(total)}</span>
+                {quantidadePets > 1 && porPet > 0 && (
+                  <span className="block text-xs">
+                    {quantidadePets} {configAssistido ? texto.min(configAssistido.termo, true) : ''} × {formatarMoeda(porPet)}
+                  </span>
+                )}
               </span>
             </div>
           </div>
+          {!semFim && !repeticaoInvalida && datasRepetidas.length > 0 && total > 0 && (
+            <p className="num mt-1.5 text-right text-[13px] text-text-muted">
+              {quantidadePasseios} passeios: <span className="font-semibold text-text">{formatarMoeda(total * quantidadePasseios)}</span>
+            </p>
+          )}
           {temPrecoCombinado && (
             <p className="mt-1.5 text-xs text-text-muted">
               {souCliente ? 'Com o preço combinado com você.' : `Com o preço combinado com ${texto.esse(termos.cliente)}.`}
@@ -739,7 +817,17 @@ function NovaOsModal({
 
         {mutation.isError && !conflito && (
           <p role="alert" className="text-sm text-danger">
-            {mensagemErro(mutation.error) ?? 'Não foi possível agendar. Confira os dados e tente de novo.'}
+            {mensagemDaApi(mutation.error, 'Não foi possível agendar. Confira os dados e tente de novo.')}
+            {horarioOcupado && horarioOcupado.horarios.length > 1 && (
+              <span className="mt-1 block">{horarioOcupado.horarios.map(formatarDiaHora).join(' · ')}</span>
+            )}
+          </p>
+        )}
+
+        {souCliente && empresa.prazoCancelamentoHoras > 0 && (
+          <p className="text-[13px] text-text-muted">
+            Depois de confirmado, você pode cancelar pelo app até {empresa.prazoCancelamentoHoras}{' '}
+            {empresa.prazoCancelamentoHoras === 1 ? 'hora' : 'horas'} antes.
           </p>
         )}
 
@@ -747,12 +835,16 @@ function NovaOsModal({
           <Button type="button" variant="ghost" onClick={onClose}>
             Cancelar
           </Button>
-          <Button type="submit" loading={mutation.isPending}>
+          <Button type="submit" loading={mutation.isPending} disabled={faltaPet || repeticaoInvalida}>
             {souCliente
               ? 'Enviar pedido'
               : souFuncionario
                 ? `Enviar para ${texto.min(termos.cliente)} confirmar`
-                : `Agendar ${texto.min(termos.ordem)}`}
+                : semFim
+                  ? 'Agendar repetição'
+                  : datasRepetidas.length
+                  ? `Agendar ${quantidadePasseios} ${texto.min(termos.ordem, true)}`
+                  : `Agendar ${texto.min(termos.ordem)}`}
           </Button>
         </div>
       </form>

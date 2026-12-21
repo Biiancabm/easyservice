@@ -1,5 +1,6 @@
 import { ModeloRemuneracao } from '@prisma/client';
-import { IsEnum, IsNotEmpty, IsOptional } from 'class-validator';
+import { IsEnum, IsInt, IsNotEmpty, IsOptional, Max, Min } from 'class-validator';
+import { Telefone } from '../../common/decorators/telefone.decorator';
 import { IsLogo } from './logo.validator';
 
 export class UpdateEmpresaDto {
@@ -14,8 +15,15 @@ export class UpdateEmpresaDto {
   @IsOptional()
   documento?: string;
 
-  @IsOptional()
+  @Telefone()
   telefone?: string;
+
+  // Até quantas horas antes o cliente pode cancelar sozinho (0 = sem prazo)
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(168)
+  prazoCancelamentoHoras?: number;
 
   @IsLogo()
   logoUrl?: string | null;

@@ -22,10 +22,11 @@ import { LogoMarca } from '../../components/Logo';
 import { useFecharFora, UserMenu } from '../../components/UserMenu';
 import { api } from '../../lib/api';
 import { configSegmento, nomePapel, texto, type ConfigSegmento } from '../../lib/segmentos';
-import type { MinhaEmpresa, ModeloRemuneracao, PapelVinculo, Segmento } from '../../types';
+import type { Empresa, MinhaEmpresa, ModeloRemuneracao, PapelVinculo, Segmento } from '../../types';
 
 export interface EmpresaOutletContext {
   empresaId: string;
+  empresa: Empresa;
   vinculoId: string;
   papel: PapelVinculo;
   segmento: Segmento;
@@ -190,6 +191,7 @@ export function EmpresaLayout() {
           context={
             {
               empresaId: empresaId!,
+              empresa: atual.empresa,
               vinculoId: atual.vinculoId,
               papel: atual.papel,
               segmento: atual.empresa.segmento,

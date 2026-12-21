@@ -5,10 +5,12 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { User } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
 import { createHash, randomBytes } from 'crypto';
 import { MailService } from '../mail/mail.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { dadosDaConta } from './dados-da-conta';
 import { AlterarSenhaDto } from './dto/alterar-senha.dto';
 import { EsqueciSenhaDto } from './dto/esqueci-senha.dto';
 import { LoginDto } from './dto/login.dto';
@@ -18,6 +20,9 @@ import { UpdatePerfilDto } from './dto/update-perfil.dto';
 
 const SALT_ROUNDS = 10;
 const VALIDADE_REDEFINICAO_MS = 60 * 60 * 1000;
+
+// Campo não enviado fica como está; enviado vazio é apagado
+const limpar = (valor?: string | null) => (valor === undefined ? undefined : valor?.trim() || null);
 
 @Injectable()
 export class AuthService {
@@ -41,7 +46,7 @@ export class AuthService {
         nome: dto.nome,
         email: dto.email,
         senhaHash,
-        telefone: dto.telefone,
+        telefone: limpar(dto.telefone),
       },
     });
 
@@ -67,14 +72,14 @@ export class AuthService {
   async updatePerfil(userId: string, dto: UpdatePerfilDto) {
     const user = await this.prisma.user.update({
       where: { id: userId },
-      data: { nome: dto.nome, telefone: dto.telefone },
+      data: {
+        nome: dto.nome,
+        telefone: limpar(dto.telefone),
+        endereco: limpar(dto.endereco),
+        instrucoesAcesso: limpar(dto.instrucoesAcesso),
+      },
     });
-    return {
-      id: user.id,
-      nome: user.nome,
-      email: user.email,
-      telefone: user.telefone,
-    };
+    return dadosDaConta(user);
   }
 
   async alterarSenha(userId: string, dto: AlterarSenhaDto) {
@@ -160,12 +165,7 @@ export class AuthService {
     return createHash('sha256').update(token).digest('hex');
   }
 
-  private buildAuthResponse(user: {
-    id: string;
-    nome: string;
-    email: string;
-    telefone: string | null;
-  }) {
+  private buildAuthResponse(user: User) {
     const accessToken = this.jwtService.sign({
       sub: user.id,
       email: user.email,
@@ -173,12 +173,7 @@ export class AuthService {
 
     return {
       accessToken,
-      user: {
-        id: user.id,
-        nome: user.nome,
-        email: user.email,
-        telefone: user.telefone,
-      },
+      user: dadosDaConta(user),
     };
   }
 }

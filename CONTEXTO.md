@@ -28,12 +28,14 @@ Uma pessoa tem **uma conta** e pode participar de **várias empresas**, com um p
 **Conta**
 - Cadastro, login (JWT de 1 dia), "esqueci a senha" (link de 1 hora)
 - Email sempre em minúsculas: `Ana@x.com` e `ana@x.com` são a mesma conta (`EmailNormalizado`)
-- Editar perfil e trocar senha existem **só na API**: falta a tela
+- **Meus dados** (menu da conta): nome, telefone, endereço e como entrar. O cliente sem telefone ou endereço vê um aviso no Histórico
+- Trocar a senha existe **só na API**: falta a tela
 - Limite de 10 tentativas por minuto em login, cadastro, esqueci e redefinir senha
 
 **Empresa**
 - Criar empresa com logo e **modelo de pagamento dos passeadores**: comissão (%) ou salário fixo, com explicação e exemplo. Muda depois em "Dados da empresa"
 - Serviços sugeridos de pets (passeio 30 min, passeio 1 h, visita pet sitter), com checklist pronto
+- Telefone da empresa e **prazo para o cliente cancelar** (padrão de 24 h; 0 = sem prazo), em "Dados da empresa"
 - Só cria empresa quem não participa de nenhuma ou já é ADMIN em alguma
 
 **Equipe e convites**
@@ -51,12 +53,21 @@ Uma pessoa tem **uma conta** e pode participar de **várias empresas**, com um p
 **Passeios (ordens de serviço)**
 - Status: `PENDENTE_EXECUTOR` (cliente pediu) / `PENDENTE_CLIENTE` (passeador agendou) → `AGENDADO` → `EXECUTANDO` → `FINALIZADO`; também `CANCELADO` e `RECUSADO`. `RECEBIDO` existe no banco mas não é usado
 - **Quem cria e quem aceita**: admin agenda já confirmado; passeador agenda para os próprios clientes e o cliente aceita/recusa; cliente pede ao passeador responsável, que aceita/recusa. Quem pediu pode desistir
+- **Vários pets no mesmo passeio**: o valor de cada serviço é **por pet** (3 pets × R$ 45 = R$ 135) e fica somado no item. O relatório é um só, para todos
+- **Repetição**: toda semana ou a cada 15 dias, nos dias da semana escolhidos, com ou sem data para acabar. Os passeios têm o mesmo `serieId`; aceitar, recusar, cancelar e trocar o passeador podem valer também para os próximos (`serie: true`)
+  - **Até uma data**: no máximo 60 passeios por vez. O site calcula as datas (no fuso da pessoa) e manda em `repeticoes`; a API cria todos ou nenhum
+  - **Sem data para acabar** (`semFimACadaSemanas`): o combinado fica em `Repeticao`, e a API mantém as próximas 8 semanas marcadas. Os passeios novos são criados quando alguém da empresa abre a agenda (`RepeticoesService.renovar`), com o preço do dia, só depois que o outro lado aceitou. Se ninguém abrir o app por muito tempo, as datas que passaram não são criadas
+  - Ela segura o horário do passeador também depois das 8 semanas. Acaba quando o cliente ou o admin cancela "todos os próximos", quando o passeador toca em "Parar repetição" (cancela aquele passeio e os próximos dele; na tela, ele não cancela só um passeio confirmado), quando não sobra nenhum passeio aberto ou quando todos os pets dela são removidos (os passeios já marcados ficam e precisam ser cancelados)
+  - O passeador que está em uma repetição só pode ser removido depois que o admin troca o passeador também nos próximos
+- **Mudar dia ou horário**, até o passeio começar: o admin muda na hora. Em passeio confirmado, cliente e passeador propõem (`novaData`) e o outro aceita ou mantém a atual. Em pedido ainda sem resposta, a data muda no próprio pedido. Vale só para aquele passeio, não para a repetição
+- **Prazo de cancelamento**: depois do prazo da empresa, o cliente não cancela um passeio confirmado pelo app e vê o telefone da empresa. Admin e passeador não têm prazo
+- **Contato do cliente** no detalhe do passeio, com ligar, WhatsApp e mapa: o admin sempre vê; o passeador, só enquanto o passeio está aberto. Nunca vai nas listas
 - Valor do item = preço combinado com o cliente; sem ele, o preço próprio aprovado do passeador; sem os dois, o do catálogo
 - Relatório por item (início/fim, checklist, observações, **fotos enviadas pelo celular**). Com todos os itens com relatório, vira `FINALIZADO`
 - "Passeio já concluído": depois do horário, o passeador registra o relatório sem ter apertado "iniciar"
-- **Conflito de horário**: se o passeador já tem passeio aberto naquele período, o cliente é bloqueado (sem saber de quem é) e o admin ou passeador recebe um aviso e pode confirmar (`permitirConflito`, para passeio em grupo). Vale ao agendar, aceitar pedido e trocar passeador. Dois pets do mesmo cliente no mesmo horário não são conflito
+- **Conflito de horário**: se o passeador já tem passeio aberto naquele período, o cliente é bloqueado (sem saber de quem é) e o admin ou passeador recebe um aviso e pode confirmar (`permitirConflito`, para passeio em grupo). Vale ao agendar (em cada data da repetição), aceitar pedido, mudar a data e trocar passeador. Uma data proposta também segura o horário. Dois pets do mesmo cliente no mesmo horário não são conflito
 - Passeio já pago não pode ser cancelado: antes, o admin desfaz o recebimento
-- **Avisos no menu**: número no menu com o que espera resposta (pedidos para o passeador, agendamentos para o cliente, aprovações para o admin). Atualiza sozinho a cada minuto e aparece no título da aba. Ainda **não há notificação push nem email** desses eventos
+- **Avisos no menu**: número no menu com o que espera resposta (pedidos e novas datas para o passeador e o cliente, aprovações para o admin; uma repetição conta como um). Atualiza sozinho a cada minuto e aparece no título da aba. Ainda **não há notificação push nem email** desses eventos
 
 **Pets (assistidos)**
 - Espécie, raça, porte, idade, **foto enviada** e briefing ("Informações importantes" e "Lembretes")
@@ -92,20 +103,21 @@ Como rodar: `docker compose up -d`, depois `npm run dev:api` (porta 3000) e `npm
 
 Pelo celular na mesma rede: `http://<IP do computador>:5173`. Redes de empresa/faculdade costumam isolar os aparelhos; nesse caso use o roteador do celular. Instalar como app exige **https** (ou localhost), então pelo IP da rede não aparece o botão de instalar.
 
-**Testes** (precisam do banco do Docker ligado): `npm run test:e2e --workspace=api`. Rodam em um banco separado, `universal_test`, e cobrem comissão, convites, remoção, cancelamento, conflitos, status e isolamento entre empresas.
+**Testes** (precisam do banco do Docker ligado): `npm run test:e2e --workspace=api`. Rodam em um banco separado, `universal_test`, e cobrem comissão, convites, remoção, cancelamento e prazo, conflitos, vários pets, repetição (com e sem fim), mudança de data, contato, status e isolamento entre empresas.
 
 **Produção:** Vercel (`vercel.json`), com a API como função (`api/index.js`), fotos no Vercel Blob e banco Neon. As migrations rodam sozinhas no deploy de produção.
 
 ### Modelo de dados (Prisma)
 
-- `User`, `RedefinicaoSenha`
-- `Empresa`: nome, documento, telefone, `segmento` (só `PET`), `modeloRemuneracao` (`COMISSAO`/`SALARIO`), logoUrl
+- `User` (telefone, `endereco`, `instrucoesAcesso`), `RedefinicaoSenha`
+- `Empresa`: nome, documento, telefone, `segmento` (só `PET`), `modeloRemuneracao` (`COMISSAO`/`SALARIO`), `prazoCancelamentoHoras`, logoUrl
 - `Vinculo`: user + empresa + papel + status; cliente tem `vinculoResponsavelId`; passeador tem `comissaoPercentual` e `salarioMensal`
 - `Convite`: papel, token, email, expiração, responsável (cliente), `servicoIds` (passeador)
 - `Servico`: nome, descrição, valor, `duracaoMinutos`, ativo, `aprovado`, `criadoPorVinculoId`
 - `ExecutorServico`: quem faz qual serviço, com `valor` próprio aprovado e `valorProposto` aguardando
 - `PrecoCliente`: cliente + serviço + valor combinado
-- `CampoRelatorio`, `OrdemServico` (status, data, valor, pagoEm, formaPagamento, assistido), `OrdemServicoItem` (valor e `comissaoPercentual` gravados), `Relatorio` (fotos), `RelatorioValor`
+- `CampoRelatorio`, `OrdemServico` (status, data, valor, pagoEm, formaPagamento, `assistidos`, `serieId`, `novaData`, `novaDataPor`), `OrdemServicoItem` (valor e `comissaoPercentual` gravados), `Relatorio` (fotos), `RelatorioValor`
+- `Repeticao` e `RepeticaoItem`: a repetição sem data para acabar (intervalo, próximas datas, pets, serviços e passeadores)
 - `Assistido`: o pet (nome, foto, dados, informações, lembretes)
 
 ### Principais rotas da API
@@ -115,7 +127,7 @@ Pelo celular na mesma rede: `http://<IP do computador>:5173`. Redes de empresa/f
 - `empresas/:id/convites` e `convites/:token`
 - `empresas/:id/servicos`: CRUD, executores, campos-relatorio, `POST/DELETE :id/meu-preco`, `PATCH/DELETE :id/executores/:vid/preco`, `PATCH :id/aprovacao`, `DELETE :id/pedido`
 - `GET/PUT empresas/:id/clientes/:vinculoId/precos`: preços combinados com o cliente
-- `empresas/:id/ordens-servico`: criar, listar, detalhe, status, pagamento, relatório, `PATCH :id/itens/:itemId/executor` (trocar passeador)
+- `empresas/:id/ordens-servico`: criar, listar, detalhe, status, pagamento, relatório, `PATCH :id/data` (mudar a data), `PATCH :id/data/resposta`, `PATCH :id/itens/:itemId/executor` (trocar passeador)
 - `empresas/:id/assistidos`
 - `POST uploads` (foto, logado, JPG/PNG/WebP até 5 MB) e `GET /uploads/<arquivo>`
 

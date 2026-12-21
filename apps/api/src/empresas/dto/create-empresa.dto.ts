@@ -1,5 +1,6 @@
 import { ModeloRemuneracao } from '@prisma/client';
 import { IsBoolean, IsEnum, IsNotEmpty, IsOptional } from 'class-validator';
+import { Telefone } from '../../common/decorators/telefone.decorator';
 import { IsLogo } from './logo.validator';
 
 export class CreateEmpresaDto {
@@ -19,7 +20,7 @@ export class CreateEmpresaDto {
   @IsOptional()
   documento?: string;
 
-  @IsOptional()
+  @Telefone()
   telefone?: string;
 
   @IsLogo()

@@ -60,18 +60,22 @@ enum TipoCampoRelatorio {
 }
 
 model User {
-  id           String   @id @default(uuid())
-  nome         String
-  email        String   @unique
-  senhaHash    String
-  telefone     String?
-  criadoEm     DateTime @default(now())
-  atualizadoEm DateTime @updatedAt
+  id               String   @id @default(uuid())
+  nome             String
+  email            String   @unique
+  senhaHash        String
+  telefone         String?
+  // Cliente: onde buscar o pet e como entrar (portaria, chave...). Só o admin e quem vai fazer o passeio veem
+  endereco         String?
+  instrucoesAcesso String?
+  criadoEm         DateTime @default(now())
+  atualizadoEm     DateTime @updatedAt
 
   vinculos          Vinculo[]
   empresasCriadas   Empresa[]          @relation("EmpresaCriador")
   convitesCriados   Convite[]          @relation("ConviteCriador")
   ordensCriadas     OrdemServico[]     @relation("OrdemServicoCriador")
+  repeticoesCriadas Repeticao[]
   redefinicoesSenha RedefinicaoSenha[]
 }
 
@@ -87,22 +91,25 @@ model RedefinicaoSenha {
 }
 
 model Empresa {
-  id                String            @id @default(uuid())
-  nome              String
-  documento         String?
-  telefone          String?
-  segmento          Segmento          @default(PET)
-  modeloRemuneracao ModeloRemuneracao @default(COMISSAO)
+  id                     String            @id @default(uuid())
+  nome                   String
+  documento              String?
+  telefone               String?
+  segmento               Segmento          @default(PET)
+  modeloRemuneracao      ModeloRemuneracao @default(COMISSAO)
   // Logo enviada pelo admin: imagem pequena (até 256px) guardada como data URL
-  logoUrl           String?
-  criadoPorId       String
-  criadoEm          DateTime          @default(now())
+  logoUrl                String?
+  // Até quantas horas antes o cliente pode cancelar sozinho um passeio confirmado (0 = sem prazo)
+  prazoCancelamentoHoras Int               @default(24)
+  criadoPorId            String
+  criadoEm               DateTime          @default(now())
 
   criadoPor     User           @relation("EmpresaCriador", fields: [criadoPorId], references: [id])
   vinculos      Vinculo[]
   convites      Convite[]
   servicos      Servico[]
   ordensServico OrdemServico[]
+  repeticoes    Repeticao[]
   assistidos    Assistido[]
 }
 
@@ -133,6 +140,8 @@ model Vinculo {
   servicosCriados    Servico[]          @relation("ServicoCriadoPor")
   ordensComoCliente  OrdemServico[]     @relation("OrdemServicoCliente")
   itensComoExecutor  OrdemServicoItem[] @relation("OrdemServicoItemExecutor")
+  repeticoes         Repeticao[]
+  itensDeRepeticao   RepeticaoItem[]
 
   @@unique([userId, empresaId])
 }
@@ -177,6 +186,7 @@ model Servico {
   executores        ExecutorServico[]
   precosPorCliente  PrecoCliente[]
   itensOrdemServico OrdemServicoItem[]
+  itensDeRepeticao  RepeticaoItem[]
   camposRelatorio   CampoRelatorio[]
 }
 
@@ -229,9 +239,13 @@ model OrdemServico {
   id               String          @id @default(uuid())
   empresaId        String
   vinculoClienteId String
-  assistidoId      String?
   status           StatusOS        @default(AGENDADO)
   dataAgendada     DateTime
+  // Passeios criados juntos como repetição ("toda segunda e quarta") têm o mesmo código
+  serieId          String?
+  // Nova data proposta por um lado, esperando o outro aceitar. Até lá vale a dataAgendada
+  novaData         DateTime?
+  novaDataPor      PapelVinculo?
   observacoes      String?
   valorTotal       Decimal         @default(0) @db.Decimal(10, 2)
   // Financeiro: quando o valor entrou e como foi pago (vazio = ainda não recebido)
@@ -241,12 +255,51 @@ model OrdemServico {
   criadoEm         DateTime        @default(now())
   atualizadoEm     DateTime        @updatedAt
 
-  empresa        Empresa    @relation(fields: [empresaId], references: [id])
-  vinculoCliente Vinculo    @relation("OrdemServicoCliente", fields: [vinculoClienteId], references: [id])
-  assistido      Assistido? @relation(fields: [assistidoId], references: [id])
-  criadoPor      User       @relation("OrdemServicoCriador", fields: [criadoPorId], references: [id])
+  empresa        Empresa     @relation(fields: [empresaId], references: [id])
+  vinculoCliente Vinculo     @relation("OrdemServicoCliente", fields: [vinculoClienteId], references: [id])
+  // Um passeio pode levar vários pets do mesmo cliente
+  assistidos     Assistido[] @relation("PetsDoPasseio")
+  criadoPor      User        @relation("OrdemServicoCriador", fields: [criadoPorId], references: [id])
 
   itens OrdemServicoItem[]
+
+  @@index([serieId])
+}
+
+// Repetição sem data para acabar: guarda o combinado, e o app vai criando os passeios.
+// Existe só enquanto continua; parar a repetição apaga o registro (os passeios ficam).
+model Repeticao {
+  id               String     @id // o mesmo código (serieId) dos passeios dela
+  empresaId        String
+  vinculoClienteId String
+  criadoPorId      String
+  // 1 = toda semana, 2 = a cada 15 dias
+  intervaloSemanas Int
+  // Uma por dia da semana: a próxima data que ainda não virou passeio
+  proximas         DateTime[]
+  // Só cria passeios novos depois que o outro lado aceita
+  confirmada       Boolean    @default(false)
+  observacoes      String?
+  criadoEm         DateTime   @default(now())
+
+  empresa        Empresa         @relation(fields: [empresaId], references: [id])
+  vinculoCliente Vinculo         @relation(fields: [vinculoClienteId], references: [id])
+  criadoPor      User            @relation(fields: [criadoPorId], references: [id])
+  assistidos     Assistido[]     @relation("PetsDaRepeticao")
+  itens          RepeticaoItem[]
+
+  @@index([empresaId])
+}
+
+model RepeticaoItem {
+  id                String @id @default(uuid())
+  repeticaoId       String
+  servicoId         String
+  vinculoExecutorId String
+
+  repeticao       Repeticao @relation(fields: [repeticaoId], references: [id], onDelete: Cascade)
+  servico         Servico   @relation(fields: [servicoId], references: [id])
+  vinculoExecutor Vinculo   @relation(fields: [vinculoExecutorId], references: [id])
 }
 
 model OrdemServicoItem {
@@ -311,5 +364,6 @@ model Assistido {
 
   empresa        Empresa        @relation(fields: [empresaId], references: [id])
   vinculoCliente Vinculo        @relation("AssistidoCliente", fields: [vinculoClienteId], references: [id])
-  ordensServico  OrdemServico[]
+  ordensServico  OrdemServico[] @relation("PetsDoPasseio")
+  repeticoes     Repeticao[]    @relation("PetsDaRepeticao")
 }

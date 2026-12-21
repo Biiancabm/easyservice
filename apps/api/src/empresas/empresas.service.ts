@@ -13,7 +13,7 @@ import {
   StatusVinculo,
   Vinculo,
 } from '@prisma/client';
-import { USER_SEGURO, VINCULO_SEGURO } from '../common/selects';
+import { USER_CONTATO, USER_SEGURO, VINCULO_SEGURO } from '../common/selects';
 import { gravarComissao, ITEM_CONCLUIDO } from '../ordens-servico/comissao';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateEmpresaDto } from './dto/create-empresa.dto';
@@ -22,7 +22,7 @@ import { UpdateEmpresaDto } from './dto/update-empresa.dto';
 import { SERVICOS_SUGERIDOS } from './servicos-sugeridos';
 
 const INCLUDE_MEMBRO = {
-  user: USER_SEGURO,
+  user: USER_CONTATO,
   responsavel: VINCULO_SEGURO,
   // Cliente: em quantos serviços ativos ele tem um preço combinado
   _count: { select: { precosComoCliente: { where: { servico: { ativo: true } } } } },
@@ -306,6 +306,17 @@ export class EmpresasService {
       }
 
       if (vinculo.papel === PapelVinculo.EXECUTOR) {
+        // Passeios que ainda vão ser criados por uma repetição sem data para acabar
+        const repeticao = await tx.repeticao.findFirst({
+          where: { itens: { some: { vinculoExecutorId: vinculoId } } },
+          include: { vinculoCliente: { include: { user: true } } },
+        });
+        if (repeticao) {
+          throw new ConflictException(
+            `Esse passeador está nos passeios que se repetem de ${repeticao.vinculoCliente.user.nome}. ` +
+              'Abra um deles e troque o passeador também nos próximos.',
+          );
+        }
         await tx.vinculo.updateMany({
           where: { vinculoResponsavelId: vinculoId },
           data: { vinculoResponsavelId: null },

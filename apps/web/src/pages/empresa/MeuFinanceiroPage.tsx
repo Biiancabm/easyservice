@@ -11,7 +11,7 @@ import { PageHeader, SectionTitle, Skeleton } from '../../components/ui/Card';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { api } from '../../lib/api';
 import { descricaoComissao, ganhoDoItem } from '../../lib/financeiro';
-import { formatarMoeda } from '../../lib/format';
+import { formatarMoeda, juntarNomes } from '../../lib/format';
 import { texto } from '../../lib/segmentos';
 import type { OrdemServico, OrdemServicoItem } from '../../types';
 import type { EmpresaOutletContext } from './EmpresaLayout';
@@ -269,7 +269,7 @@ function LinhaPasseio({ linha, ganho, onAbrir }: { linha: Linha; ganho: number |
         </span>
         <span className="min-w-0">
           <span className="block truncate text-sm font-medium text-text">
-            {os.assistido ? `${os.assistido.nome} · ` : ''}
+            {os.assistidos.length ? `${juntarNomes(os.assistidos.map((a) => a.nome))} · ` : ''}
             {item.servico.nome}
           </span>
           <span className="mt-0.5 flex flex-wrap items-center gap-2 text-[13px] text-text-muted">
